@@ -42,7 +42,7 @@ data class RetailerProfile(
     val supportPhone: String = "+91 98765 43210",
     val upiId: String = "parthtele@upi",
     val dpcPackageName: String = "com.aistudio.kistguard.dpcxqm",
-    val dpcApkUrl: String = "https://kistguard.app/downloads/kistguard-dpc-latest.apk",
+    val dpcApkUrl: String = DEFAULT_DPC_APK_URL,
     val dpcChecksumSha256: String = "",
     val defaultLockTitle: String = "EMI Payment Overdue — Device Locked",
     val defaultLockMessage: String = "Your monthly handset EMI installment is overdue. Please pay via UPI or contact your retailer to unlock this phone immediately."
@@ -60,15 +60,23 @@ data class RetailerProfile(
     }
 
     companion object {
+        const val DEFAULT_DPC_APK_URL =
+            "https://github.com/pranavsoni265/KistGaurd/releases/download/latest-dpc/kistguard-dpc.apk"
+
         fun fromJson(obj: JSONObject, fallbackPkg: String, fallbackChecksum: String): RetailerProfile {
+            val savedApkUrl = obj.optString("dpcApkUrl").trim()
+            val resolvedApkUrl = if (savedApkUrl.isBlank() || savedApkUrl.contains("kistguard.app", ignoreCase = true)) {
+                DEFAULT_DPC_APK_URL
+            } else {
+                savedApkUrl
+            }
             return RetailerProfile(
                 shopName = obj.optString("shopName").ifBlank { "Parth Telecom & Mobiles" },
                 ownerName = obj.optString("ownerName").ifBlank { "Retailer Admin" },
                 supportPhone = obj.optString("supportPhone").ifBlank { "+91 98765 43210" },
                 upiId = obj.optString("upiId").ifBlank { "parthtele@upi" },
                 dpcPackageName = obj.optString("dpcPackageName").ifBlank { fallbackPkg },
-                dpcApkUrl = obj.optString("dpcApkUrl")
-                    .ifBlank { "https://kistguard.app/downloads/kistguard-dpc-latest.apk" },
+                dpcApkUrl = resolvedApkUrl,
                 dpcChecksumSha256 = obj.optString("dpcChecksumSha256").ifBlank { fallbackChecksum },
                 defaultLockTitle = obj.optString("defaultLockTitle")
                     .ifBlank { "EMI Payment Overdue — Device Locked" },
