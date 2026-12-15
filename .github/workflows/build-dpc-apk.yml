@@ -22,18 +22,27 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Configure pre-installed Android SDK & licenses
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          if [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          fi
 
       - name: Prepare signing keystore & compute SHA-256 checksum
         id: signing
         run: |
           if [ -n "${{ secrets.DPC_KEYSTORE_BASE64 }}" ]; then
-            echo "${{ secrets.DPC_KEYSTORE_BASE64 }}" | base64 --decode > debug.keystore
+            echo "${{ secrets.DPC_KEYSTORE_BASE64 }}" | base64 -d > debug.keystore
           elif [ -f debug.keystore.base64 ]; then
-            base64 --decode debug.keystore.base64 > debug.keystore
-          elif [ ! -f debug.keystore ]; then
-            keytool -genkeypair -v \
+            base64 -d debug.keystore.base64 > debug.keystore || rm -f debug.keystore
+          fi
+
+          if [ ! -f debug.keystore ] || ! keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null 2>&1; then
+            rm -f debug.keystore
+            keytool -genkeypair -noprompt \
               -keystore debug.keystore \
               -storepass android \
               -alias androiddebugkey \
@@ -43,6 +52,7 @@ jobs:
               -validity 10000 \
               -dname "CN=KistGuard DPC,O=KistGuard,C=IN"
           fi
+
           CHECKSUM=$(keytool -exportcert -keystore debug.keystore -alias androiddebugkey -storepass android \
             | openssl dgst -sha256 -binary \
             | openssl base64 -A \
