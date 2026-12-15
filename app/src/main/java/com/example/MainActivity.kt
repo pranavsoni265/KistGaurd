@@ -1,0 +1,526 @@
+package com.example
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.PhonelinkLock
+import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Storefront
+import androidx.compose.material.icons.outlined.AdminPanelSettings
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.PhonelinkLock
+import androidx.compose.material.icons.outlined.PhoneAndroid
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Storefront
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.PaymentMethod
+import com.example.dpc.KistGuardPolicyEnforcer
+import com.example.ui.AppMode
+import com.example.ui.KistGuardViewModel
+import com.example.ui.RetailerViewModel
+import com.example.ui.screens.DpcToolsScreen
+import com.example.ui.screens.EnrollmentScreen
+import com.example.ui.screens.LiveLockSimulatorScreen
+import com.example.ui.screens.ProtectionDashboardScreen
+import com.example.ui.screens.RetailerDevicesScreen
+import com.example.ui.screens.RetailerShopSettingsScreen
+import com.example.ui.screens.SyncAuditScreen
+import com.example.ui.theme.KistGuardTheme
+import kotlinx.coroutines.launch
+
+enum class KistGuardTab(
+    val route: String,
+    val labelRes: Int,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+    val testTag: String
+) {
+    STATUS(
+        route = "protection_dashboard",
+        labelRes = R.string.tab_status,
+        selectedIcon = Icons.Filled.Shield,
+        unselectedIcon = Icons.Outlined.Shield,
+        testTag = "nav_tab_status"
+    ),
+    DPC_TOOLS(
+        route = "dpc_tools",
+        labelRes = R.string.tab_dpc,
+        selectedIcon = Icons.Filled.AdminPanelSettings,
+        unselectedIcon = Icons.Outlined.AdminPanelSettings,
+        testTag = "nav_tab_dpc"
+    ),
+    AUDIT(
+        route = "sync_audit",
+        labelRes = R.string.tab_audit,
+        selectedIcon = Icons.Filled.History,
+        unselectedIcon = Icons.Outlined.History,
+        testTag = "nav_tab_audit"
+    )
+}
+
+enum class RetailerTab(
+    val labelRes: Int,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+    val testTag: String
+) {
+    DEVICES(
+        labelRes = R.string.retailer_tab_devices,
+        selectedIcon = Icons.Filled.PhoneAndroid,
+        unselectedIcon = Icons.Outlined.PhoneAndroid,
+        testTag = "retailer_tab_devices"
+    ),
+    SIMULATOR(
+        labelRes = R.string.retailer_tab_simulator,
+        selectedIcon = Icons.Filled.PhonelinkLock,
+        unselectedIcon = Icons.Outlined.PhonelinkLock,
+        testTag = "retailer_tab_simulator"
+    ),
+    SETTINGS(
+        labelRes = R.string.retailer_tab_settings,
+        selectedIcon = Icons.Filled.Storefront,
+        unselectedIcon = Icons.Outlined.Storefront,
+        testTag = "retailer_tab_settings"
+    )
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            KistGuardTheme {
+                KistGuardApp()
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun KistGuardApp(
+    dpcViewModel: KistGuardViewModel = viewModel(),
+    retailerViewModel: RetailerViewModel = viewModel()
+) {
+    val dpcState by dpcViewModel.uiState.collectAsStateWithLifecycle()
+    val retailerState by retailerViewModel.uiState.collectAsStateWithLifecycle()
+    val storedMode by retailerViewModel.appMode.collectAsStateWithLifecycle()
+
+    val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+
+    var activeDpcTab by rememberSaveable { mutableStateOf(KistGuardTab.STATUS) }
+    var activeRetailerTab by rememberSaveable { mutableStateOf(RetailerTab.DEVICES) }
+
+    val enforcer = remember(context) { KistGuardPolicyEnforcer(context) }
+    val isDeviceOwner = dpcState.systemStatus?.isDeviceOwner == true
+    val effectiveMode = if (isDeviceOwner || dpcState.isEnrolled) {
+        if (isDeviceOwner) AppMode.CUSTOMER_DPC else storedMode
+    } else {
+        storedMode
+    }
+
+    val activateAdminLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        dpcViewModel.refreshSystemStatus()
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { }
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    LaunchedEffect(dpcState.feedbackBanner) {
+        val message = dpcState.feedbackBanner
+        if (!message.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(message)
+            dpcViewModel.clearFeedback()
+        }
+    }
+
+    LaunchedEffect(retailerState.bannerMessage) {
+        val message = retailerState.bannerMessage
+        if (!message.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(message)
+            retailerViewModel.clearBanner()
+        }
+    }
+
+    BackHandler(enabled = effectiveMode == AppMode.CUSTOMER_DPC && dpcState.isEnrolled && activeDpcTab != KistGuardTab.STATUS) {
+        activeDpcTab = KistGuardTab.STATUS
+    }
+    BackHandler(enabled = effectiveMode == AppMode.RETAILER && activeRetailerTab != RetailerTab.DEVICES) {
+        activeRetailerTab = RetailerTab.DEVICES
+    }
+
+    val showMessage: (String) -> Unit = { msg ->
+        scope.launch { snackbarHostState.showSnackbar(msg) }
+    }
+
+    val showBottomBar = when (effectiveMode) {
+        AppMode.RETAILER -> true
+        AppMode.CUSTOMER_DPC -> dpcState.isEnrolled
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useNavigationRail = maxWidth >= 600.dp
+
+        Scaffold(
+            contentWindowInsets = WindowInsets.safeDrawing,
+            containerColor = MaterialTheme.colorScheme.background,
+            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Text(
+                            text = when (effectiveMode) {
+                                AppMode.RETAILER -> when (activeRetailerTab) {
+                                    RetailerTab.DEVICES -> "KistGuard Retailer"
+                                    RetailerTab.SIMULATOR -> "Live Lock Simulator"
+                                    RetailerTab.SETTINGS -> "Shop & QR Setup"
+                                }
+
+                                AppMode.CUSTOMER_DPC -> if (!dpcState.isEnrolled) {
+                                    stringResource(R.string.app_name)
+                                } else {
+                                    when (activeDpcTab) {
+                                        KistGuardTab.STATUS -> "KistGuard Protection"
+                                        KistGuardTab.DPC_TOOLS -> "DPC Tools & Provisioning"
+                                        KistGuardTab.AUDIT -> "Policy Sync Audit"
+                                    }
+                                }
+                            },
+                            style = MaterialTheme.typography.titleLarge
+                        )
+                    },
+                    actions = {
+                        if (!isDeviceOwner) {
+                            ModeTogglePill(
+                                activeMode = effectiveMode,
+                                onSelectMode = { mode -> retailerViewModel.switchMode(mode) }
+                            )
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background,
+                        titleContentColor = MaterialTheme.colorScheme.onBackground
+                    )
+                )
+            },
+            bottomBar = {
+                if (showBottomBar && !useNavigationRail) {
+                    NavigationBar {
+                        if (effectiveMode == AppMode.RETAILER) {
+                            RetailerTab.entries.forEach { tab ->
+                                val selected = activeRetailerTab == tab
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { activeRetailerTab = tab },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                            contentDescription = stringResource(tab.labelRes)
+                                        )
+                                    },
+                                    label = { Text(stringResource(tab.labelRes)) },
+                                    modifier = Modifier.testTag(tab.testTag)
+                                )
+                            }
+                        } else {
+                            KistGuardTab.entries.forEach { tab ->
+                                val selected = activeDpcTab == tab
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { activeDpcTab = tab },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                            contentDescription = stringResource(tab.labelRes)
+                                        )
+                                    },
+                                    label = { Text(stringResource(tab.labelRes)) },
+                                    modifier = Modifier.testTag(tab.testTag)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Row(modifier = Modifier.fillMaxSize()) {
+                if (showBottomBar && useNavigationRail) {
+                    NavigationRail(
+                        modifier = Modifier.padding(top = innerPadding.calculateTopPadding())
+                    ) {
+                        if (effectiveMode == AppMode.RETAILER) {
+                            RetailerTab.entries.forEach { tab ->
+                                val selected = activeRetailerTab == tab
+                                NavigationRailItem(
+                                    selected = selected,
+                                    onClick = { activeRetailerTab = tab },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                            contentDescription = stringResource(tab.labelRes)
+                                        )
+                                    },
+                                    label = { Text(stringResource(tab.labelRes)) },
+                                    modifier = Modifier.testTag(tab.testTag)
+                                )
+                            }
+                        } else {
+                            KistGuardTab.entries.forEach { tab ->
+                                val selected = activeDpcTab == tab
+                                NavigationRailItem(
+                                    selected = selected,
+                                    onClick = { activeDpcTab = tab },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                            contentDescription = stringResource(tab.labelRes)
+                                        )
+                                    },
+                                    label = { Text(stringResource(tab.labelRes)) },
+                                    modifier = Modifier.testTag(tab.testTag)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                val screenPadding = if (showBottomBar && useNavigationRail) {
+                    PaddingValues(
+                        top = innerPadding.calculateTopPadding(),
+                        bottom = innerPadding.calculateBottomPadding()
+                    )
+                } else {
+                    innerPadding
+                }
+
+                if (effectiveMode == AppMode.RETAILER) {
+                    when (activeRetailerTab) {
+                        RetailerTab.DEVICES -> RetailerDevicesScreen(
+                            uiState = retailerState,
+                            contentPadding = screenPadding,
+                            onSearchChange = retailerViewModel::updateSearch,
+                            onStatusFilterChange = retailerViewModel::updateStatusFilter,
+                            onSelectDevice = retailerViewModel::selectDevice,
+                            onOpenSimulator = { id ->
+                                retailerViewModel.selectDevice(id)
+                                activeRetailerTab = RetailerTab.SIMULATOR
+                            },
+                            onCreateDemoDevice = retailerViewModel::createQuickDemoDevice,
+                            onRegisterDevice = retailerViewModel::registerDevice,
+                            onUpdateApkDownloadUrl = retailerViewModel::updateApkDownloadUrl,
+                            onIssueCommand = retailerViewModel::issuePolicyCommand,
+                            onMarkEnrolled = retailerViewModel::markDeviceEnrolled,
+                            onUpdateRestrictions = retailerViewModel::updateRestrictions,
+                            onRecordPayment = retailerViewModel::recordPayment,
+                            onDeleteReleased = retailerViewModel::deleteReleasedDevice,
+                            onCopyMessage = showMessage
+                        )
+
+                        RetailerTab.SIMULATOR -> LiveLockSimulatorScreen(
+                            uiState = retailerState,
+                            contentPadding = screenPadding,
+                            onSelectDevice = retailerViewModel::selectDevice,
+                            onCreateDemoDevice = retailerViewModel::createQuickDemoDevice,
+                            onIssueCommand = retailerViewModel::issuePolicyCommand,
+                            onQuickPayInstallment = { device ->
+                                retailerViewModel.recordPayment(
+                                    deviceId = device.id,
+                                    amount = device.monthlyEmi,
+                                    method = PaymentMethod.UPI,
+                                    referenceNo = "UPI-DEMO-${System.currentTimeMillis() % 10000}",
+                                    notes = "Live simulator instant payment",
+                                    autoUnlockIfLocked = true
+                                )
+                            },
+                            onLaunchFullScreenLock = { previewPolicy ->
+                                enforcer.launchLockScreen(isPreview = true, previewPolicy = previewPolicy)
+                            }
+                        )
+
+                        RetailerTab.SETTINGS -> RetailerShopSettingsScreen(
+                            uiState = retailerState,
+                            contentPadding = screenPadding,
+                            onSaveProfile = retailerViewModel::saveShopProfile,
+                            onSwitchToCustomerDpc = {
+                                retailerViewModel.switchMode(AppMode.CUSTOMER_DPC)
+                            },
+                            onCopyMessage = showMessage
+                        )
+                    }
+                } else {
+                    if (!dpcState.isEnrolled) {
+                        EnrollmentScreen(
+                            uiState = dpcState,
+                            contentPadding = screenPadding,
+                            onEnroll = { raw, proj, db ->
+                                dpcViewModel.enrollDevice(raw, proj, db)
+                            },
+                            onClearError = dpcViewModel::clearEnrollError,
+                            onActivateDeviceAdmin = {
+                                activateAdminLauncher.launch(enforcer.buildActivateAdminIntent())
+                            },
+                            onCopyMessage = showMessage
+                        )
+                    } else {
+                        when (activeDpcTab) {
+                            KistGuardTab.STATUS -> ProtectionDashboardScreen(
+                                uiState = dpcState,
+                                contentPadding = screenPadding,
+                                onSyncNow = { dpcViewModel.syncNow(launchLockIfNeeded = true) },
+                                onOpenLockScreen = { dpcViewModel.launchLockScreen(preview = false) },
+                                onReleaseNoc = dpcViewModel::releaseNocAndUnlink,
+                                onCopyMessage = showMessage
+                            )
+
+                            KistGuardTab.DPC_TOOLS -> DpcToolsScreen(
+                                uiState = dpcState,
+                                contentPadding = screenPadding,
+                                onActivateDeviceAdmin = {
+                                    activateAdminLauncher.launch(enforcer.buildActivateAdminIntent())
+                                },
+                                onPreviewLockScreen = { dpcViewModel.launchLockScreen(preview = true) },
+                                onRefreshStatus = dpcViewModel::refreshSystemStatus,
+                                onCopyMessage = showMessage
+                            )
+
+                            KistGuardTab.AUDIT -> SyncAuditScreen(
+                                uiState = dpcState,
+                                contentPadding = screenPadding,
+                                onReleaseOrUnlink = dpcViewModel::releaseNocAndUnlink,
+                                onCopyMessage = showMessage
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModeTogglePill(
+    activeMode: AppMode,
+    onSelectMode: (AppMode) -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        shape = RoundedCornerShape(999.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.padding(end = 10.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ModePillButton(
+                label = "Retailer",
+                selected = activeMode == AppMode.RETAILER,
+                testTag = "mode_pill_retailer",
+                onClick = { onSelectMode(AppMode.RETAILER) }
+            )
+            ModePillButton(
+                label = "DPC",
+                selected = activeMode == AppMode.CUSTOMER_DPC,
+                testTag = "mode_pill_dpc",
+                onClick = { onSelectMode(AppMode.CUSTOMER_DPC) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ModePillButton(
+    label: String,
+    selected: Boolean,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+        shape = RoundedCornerShape(999.dp),
+        modifier = Modifier.testTag(testTag)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (selected) {
+                MaterialTheme.colorScheme.onPrimary
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+        )
+    }
+}

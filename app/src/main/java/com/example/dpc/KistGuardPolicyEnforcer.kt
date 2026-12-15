@@ -1,0 +1,318 @@
+package com.example.dpc
+
+import android.app.Activity
+import android.app.admin.DevicePolicyManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.UserManager
+import android.util.Base64
+import com.example.data.DevicePolicy
+import com.example.data.PolicyStatus
+import java.security.MessageDigest
+import kotlin.math.roundToInt
+
+data class DpcSystemStatus(
+    val isDeviceOwner: Boolean,
+    val isDeviceAdmin: Boolean,
+    val packageName: String,
+    val adminComponentFlattened: String,
+    val apkSignatureSha256UrlSafe: String,
+    val adbSetDeviceOwnerCommand: String,
+    val isBackgroundSyncScheduled: Boolean,
+    val androidVersionLabel: String,
+    val deviceModelLabel: String
+)
+
+class KistGuardPolicyEnforcer(private val context: Context) {
+    private val appContext = context.applicationContext
+    private val dpm: DevicePolicyManager? =
+        appContext.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
+    private val adminComponent = KistGuardDeviceAdminReceiver.getComponentName(appContext)
+
+    fun getSystemStatus(): DpcSystemStatus {
+        val pkg = appContext.packageName
+        val isOwner = runCatching { dpm?.isDeviceOwnerApp(pkg) == true }.getOrDefault(false)
+        val isAdmin = runCatching { dpm?.isAdminActive(adminComponent) == true }.getOrDefault(false)
+        val flattened = adminComponent.flattenToShortString()
+        val checksum = computeSigningChecksumUrlSafeBase64()
+        val model = listOf(Build.MANUFACTURER, Build.MODEL)
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+            .replaceFirstChar { it.uppercase() }
+
+        return DpcSystemStatus(
+            isDeviceOwner = isOwner,
+            isDeviceAdmin = isAdmin,
+            packageName = pkg,
+            adminComponentFlattened = flattened,
+            apkSignatureSha256UrlSafe = checksum,
+            adbSetDeviceOwnerCommand = "adb shell dpm set-device-owner $flattened",
+            isBackgroundSyncScheduled = PolicySyncJobService.isScheduled(appContext),
+            androidVersionLabel = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
+            deviceModelLabel = model.ifBlank { "Android Device" }
+        )
+    }
+
+    fun isDeviceOwner(): Boolean {
+        return runCatching { dpm?.isDeviceOwnerApp(appContext.packageName) == true }
+            .getOrDefault(false)
+    }
+
+    fun buildActivateAdminIntent(): Intent {
+        return Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
+            putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, adminComponent)
+            putExtra(
+                DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                "KistGuard DPC uses Device Admin permissions to enforce EMI payment lock policies and prevent unauthorized tampering."
+            )
+        }
+    }
+
+    fun enforcePolicy(policy: DevicePolicy, launchLockIfNeeded: Boolean) {
+        val manager = dpm
+        if (manager != null && isDeviceOwner()) {
+            when (policy.policyStatus) {
+                PolicyStatus.RELEASED -> {
+                    clearAllOwnerRestrictions(manager)
+                }
+
+                PolicyStatus.ACTIVE, PolicyStatus.WARNING, PolicyStatus.LOCKED -> {
+                    applyRestriction(
+                        manager,
+                        UserManager.DISALLOW_FACTORY_RESET,
+                        policy.disableFactoryReset
+                    )
+                    applyRestriction(
+                        manager,
+                        UserManager.DISALLOW_SAFE_BOOT,
+                        policy.disableSafeBoot
+                    )
+                    applyRestriction(
+                        manager,
+                        UserManager.DISALLOW_USB_FILE_TRANSFER,
+                        policy.disableUsbTransfer
+                    )
+                    applyRestriction(
+                        manager,
+                        UserManager.DISALLOW_DEBUGGING_FEATURES,
+                        policy.disableUsbTransfer
+                    )
+                    applyRestriction(
+                        manager,
+                        UserManager.DISALLOW_APPS_CONTROL,
+                        policy.disableUninstall
+                    )
+                    runCatching {
+                        manager.setUninstallBlocked(
+                            adminComponent,
+                            appContext.packageName,
+                            policy.disableUninstall
+                        )
+                    }
+
+                    if (policy.policyStatus == PolicyStatus.LOCKED) {
+                        runCatching {
+                            manager.setLockTaskPackages(
+                                adminComponent,
+                                arrayOf(appContext.packageName)
+                            )
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                manager.setLockTaskFeatures(
+                                    adminComponent,
+                                    DevicePolicyManager.LOCK_TASK_FEATURE_NONE
+                                )
+                            }
+                        }
+                    } else {
+                        runCatching {
+                            manager.setLockTaskPackages(adminComponent, emptyArray())
+                        }
+                    }
+                }
+            }
+        }
+
+        if (policy.policyStatus == PolicyStatus.LOCKED && launchLockIfNeeded) {
+            launchLockScreen(isPreview = false)
+        }
+    }
+
+    fun launchLockScreen(isPreview: Boolean, previewPolicy: DevicePolicy? = null) {
+        val intent = Intent(appContext, LockScreenActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+            )
+            putExtra(LockScreenActivity.EXTRA_PREVIEW_MODE, isPreview)
+            if (previewPolicy != null) {
+                putExtra(LockScreenActivity.EXTRA_PREVIEW_POLICY_JSON, previewPolicy.toJsonString())
+            }
+        }
+        appContext.startActivity(intent)
+    }
+
+    fun startKioskLockIfOwner(activity: Activity) {
+        val manager = dpm ?: return
+        if (isDeviceOwner()) {
+            runCatching {
+                manager.setLockTaskPackages(adminComponent, arrayOf(appContext.packageName))
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    manager.setLockTaskFeatures(
+                        adminComponent,
+                        DevicePolicyManager.LOCK_TASK_FEATURE_NONE
+                    )
+                }
+                activity.startLockTask()
+            }
+        }
+    }
+
+    fun stopKioskLockIfPossible(activity: Activity) {
+        runCatching {
+            activity.stopLockTask()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    fun releaseDeviceOwnerNoc(): Result<String> {
+        val manager = dpm ?: return Result.failure(IllegalStateException("DevicePolicyManager unavailable."))
+        return runCatching {
+            if (isDeviceOwner()) {
+                clearAllOwnerRestrictions(manager)
+                manager.clearDeviceOwnerApp(appContext.packageName)
+                "Device Owner released cleanly (NOC complete). All hardware restrictions removed."
+            } else {
+                "Device is not currently Device Owner. Local KistGuard enrollment cleared."
+            }
+        }
+    }
+
+    private fun clearAllOwnerRestrictions(manager: DevicePolicyManager) {
+        val restrictions = listOf(
+            UserManager.DISALLOW_FACTORY_RESET,
+            UserManager.DISALLOW_SAFE_BOOT,
+            UserManager.DISALLOW_USB_FILE_TRANSFER,
+            UserManager.DISALLOW_DEBUGGING_FEATURES,
+            UserManager.DISALLOW_APPS_CONTROL
+        )
+        restrictions.forEach { key ->
+            runCatching { manager.clearUserRestriction(adminComponent, key) }
+        }
+        runCatching {
+            manager.setUninstallBlocked(adminComponent, appContext.packageName, false)
+        }
+        runCatching {
+            manager.setLockTaskPackages(adminComponent, emptyArray())
+        }
+    }
+
+    private fun applyRestriction(
+        manager: DevicePolicyManager,
+        restriction: String,
+        enabled: Boolean
+    ) {
+        runCatching {
+            if (enabled) {
+                manager.addUserRestriction(adminComponent, restriction)
+            } else {
+                manager.clearUserRestriction(adminComponent, restriction)
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun computeSigningChecksumUrlSafeBase64(): String {
+        return runCatching {
+            val pm = appContext.packageManager
+            val certBytes: ByteArray? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val info = pm.getPackageInfo(
+                    appContext.packageName,
+                    PackageManager.GET_SIGNING_CERTIFICATES
+                )
+                val signingInfo = info.signingInfo
+                val sigs = if (signingInfo?.hasMultipleSigners() == true) {
+                    signingInfo.apkContentsSigners
+                } else {
+                    signingInfo?.signingCertificateHistory
+                }
+                sigs?.firstOrNull()?.toByteArray()
+            } else {
+                val info = pm.getPackageInfo(
+                    appContext.packageName,
+                    PackageManager.GET_SIGNATURES
+                )
+                info.signatures?.firstOrNull()?.toByteArray()
+            }
+
+            if (certBytes == null) {
+                "Unavailable"
+            } else {
+                val digest = MessageDigest.getInstance("SHA-256").digest(certBytes)
+                Base64.encodeToString(
+                    digest,
+                    Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
+                )
+            }
+        }.getOrDefault("Unavailable")
+    }
+
+    companion object {
+        fun openUpiPayment(context: Context, policy: DevicePolicy): Boolean {
+            if (policy.upiId.isBlank()) return false
+            val amountStr = if (policy.overdueAmount > 0.0) {
+                val rounded = (policy.overdueAmount * 100.0).roundToInt() / 100.0
+                if (rounded == rounded.toLong().toDouble()) {
+                    rounded.toLong().toString()
+                } else {
+                    rounded.toString()
+                }
+            } else {
+                ""
+            }
+
+            val uriBuilder = Uri.Builder()
+                .scheme("upi")
+                .authority("pay")
+                .appendQueryParameter("pa", policy.upiId.trim())
+                .appendQueryParameter("pn", policy.shopName.ifBlank { "KistGuard Retailer" })
+                .appendQueryParameter("cu", "INR")
+                .appendQueryParameter(
+                    "tn",
+                    "EMI Payment ${policy.activationKey.ifBlank { policy.deviceId }}"
+                )
+            if (amountStr.isNotEmpty()) {
+                uriBuilder.appendQueryParameter("am", amountStr)
+            }
+
+            val intent = Intent(Intent.ACTION_VIEW, uriBuilder.build()).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            return runCatching {
+                if (intent.resolveActivity(context.packageManager) != null) {
+                    context.startActivity(Intent.createChooser(intent, "Pay EMI with UPI").apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    })
+                    true
+                } else {
+                    false
+                }
+            }.getOrDefault(false)
+        }
+
+        fun dialSupport(context: Context, phone: String): Boolean {
+            val cleaned = phone.trim()
+            if (cleaned.isBlank()) return false
+            val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$cleaned")).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            return runCatching {
+                context.startActivity(intent)
+                true
+            }.getOrDefault(false)
+        }
+    }
+}

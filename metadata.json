@@ -1,0 +1,6 @@
+{
+  "name": "KistGuard DPC",
+  "description": "Android Device Policy Controller (DPC) client for KistGuard EMI financing with real-time Firestore policy sync, Device Owner hardware restrictions, UPI payment lock screen, and NOC release.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,20 @@
+<resources>
+    <string name="app_name">KistGuard DPC</string>
+    <string name="dpc_admin_label">KistGuard EMI Device Policy</string>
+    <string name="dpc_admin_description">Manages financed device EMI lock status, hardware tamper restrictions, and automatic NOC release for KistGuard.</string>
+    <string name="tab_status">Protection</string>
+    <string name="tab_dpc">DPC Tools</string>
+    <string name="tab_audit">Sync Log</string>
+    <string name="action_sync_now">Sync Policy Now</string>
+    <string name="action_pay_upi">Pay EMI via UPI</string>
+    <string name="action_call_retailer">Call Retailer</string>
+    <string name="action_connect_device">Verify &amp; Link Device</string>
+    <string name="action_check_unlock">Check Payment &amp; Unlock</string>
+    <string name="error_invalid_token">Policy token must be 24–64 letters, numbers, underscores, or hyphens.</string>
+    <string name="error_invalid_firebase_config">Project ID and Database ID must contain only letters, numbers, underscores, or hyphens.</string>
+    <string name="mode_customer_dpc">Customer DPC</string>
+    <string name="mode_retailer_locker">Retailer Locker</string>
+    <string name="retailer_tab_devices">Devices</string>
+    <string name="retailer_tab_simulator">Live Demo</string>
+    <string name="retailer_tab_settings">Shop &amp; QR</string>
+</resources>

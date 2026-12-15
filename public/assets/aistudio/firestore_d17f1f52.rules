@@ -1,0 +1,363 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Security Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidDateString(val) {
+      return val is string && val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidPhone(val) {
+      return val is string && val.size() >= 7 && val.size() <= 20 && val.matches('^[0-9+\\-\\s]+$');
+    }
+
+    function isValidPolicyStatus(val) {
+      return val is string && (val == 'active' || val == 'warning' || val == 'locked' || val == 'released');
+    }
+
+    function isValidEnrollmentStatus(val) {
+      return val is string && (val == 'pending' || val == 'enrolled' || val == 'released');
+    }
+
+    function isValidPaymentMethod(val) {
+      return val is string && (val == 'UPI' || val == 'Cash' || val == 'Bank Transfer' || val == 'Card');
+    }
+
+    function isValidCommandType(val) {
+      return val is string && (
+        val == 'ENROLL_KEY_CREATED' ||
+        val == 'DEVICE_ENROLLED' ||
+        val == 'LOCK_DEVICE' ||
+        val == 'UNLOCK_DEVICE' ||
+        val == 'SEND_REMINDER' ||
+        val == 'UPDATE_RESTRICTIONS' ||
+        val == 'RELEASE_NOC'
+      );
+    }
+
+    // --- Validation Blueprints (Anti-Update-Gap) ---
+    function isValidRetailerProfile(data, retailerId) {
+      return data.keys().hasAll([
+          'uid', 'shopName', 'ownerName', 'supportPhone', 'upiId',
+          'dpcPackageName', 'dpcApkUrl', 'dpcChecksumSha256',
+          'defaultLockMessage', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'shopName', 'ownerName', 'supportPhone', 'upiId',
+          'dpcPackageName', 'dpcApkUrl', 'dpcChecksumSha256',
+          'defaultLockMessage', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string && data.uid == request.auth.uid && data.uid == retailerId && isValidId(data.uid)
+        && data.shopName is string && data.shopName.size() >= 2 && data.shopName.size() <= 80
+        && data.ownerName is string && data.ownerName.size() >= 2 && data.ownerName.size() <= 80
+        && isValidPhone(data.supportPhone)
+        && data.upiId is string && data.upiId.size() <= 80
+        && data.dpcPackageName is string && data.dpcPackageName.size() >= 3 && data.dpcPackageName.size() <= 100
+        && data.dpcPackageName.matches('^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+)+$')
+        && data.dpcApkUrl is string && data.dpcApkUrl.size() <= 300
+        && data.dpcChecksumSha256 is string && data.dpcChecksumSha256.size() <= 128
+        && data.defaultLockMessage is string && data.defaultLockMessage.size() >= 5 && data.defaultLockMessage.size() <= 280
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFinancedDevice(data, deviceId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'activationKey', 'policyToken',
+          'customerName', 'customerPhone', 'deviceBrand', 'deviceModel',
+          'imei1', 'imei2', 'totalPrice', 'downPayment', 'loanAmount',
+          'tenureMonths', 'monthlyEmi', 'paidInstallments', 'remainingAmount',
+          'nextDueDate', 'policyStatus', 'enrollmentStatus', 'lockMessage',
+          'disableFactoryReset', 'disableSafeBoot', 'disableUsbTransfer', 'disableUninstall',
+          'commandVersion', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'activationKey', 'policyToken',
+          'customerName', 'customerPhone', 'deviceBrand', 'deviceModel',
+          'imei1', 'imei2', 'totalPrice', 'downPayment', 'loanAmount',
+          'tenureMonths', 'monthlyEmi', 'paidInstallments', 'remainingAmount',
+          'nextDueDate', 'policyStatus', 'enrollmentStatus', 'lockMessage',
+          'disableFactoryReset', 'disableSafeBoot', 'disableUsbTransfer', 'disableUninstall',
+          'commandVersion', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == deviceId && data.id.size() <= 64 && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.activationKey is string && data.activationKey.size() >= 8 && data.activationKey.size() <= 32 && data.activationKey.matches('^[A-Z0-9\\-]+$')
+        && data.policyToken is string && data.policyToken.size() >= 24 && data.policyToken.size() <= 64 && data.policyToken.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 80
+        && isValidPhone(data.customerPhone)
+        && data.deviceBrand is string && data.deviceBrand.size() >= 2 && data.deviceBrand.size() <= 40
+        && data.deviceModel is string && data.deviceModel.size() >= 2 && data.deviceModel.size() <= 80
+        && data.imei1 is string && data.imei1.size() == 15 && data.imei1.matches('^[0-9]{15}$')
+        && data.imei2 is string && (data.imei2.size() == 0 || (data.imei2.size() == 15 && data.imei2.matches('^[0-9]{15}$')))
+        && data.totalPrice is number && data.totalPrice > 0 && data.totalPrice <= 500000
+        && data.downPayment is number && data.downPayment >= 0 && data.downPayment < data.totalPrice
+        && data.loanAmount is number && data.loanAmount > 0 && data.loanAmount <= data.totalPrice
+        && data.tenureMonths is int && data.tenureMonths >= 1 && data.tenureMonths <= 60
+        && data.monthlyEmi is number && data.monthlyEmi > 0 && data.monthlyEmi <= 500000
+        && data.paidInstallments is int && data.paidInstallments >= 0 && data.paidInstallments <= data.tenureMonths
+        && data.remainingAmount is number && data.remainingAmount >= 0 && data.remainingAmount <= data.loanAmount
+        && isValidDateString(data.nextDueDate)
+        && isValidPolicyStatus(data.policyStatus)
+        && isValidEnrollmentStatus(data.enrollmentStatus)
+        && data.lockMessage is string && data.lockMessage.size() >= 5 && data.lockMessage.size() <= 280
+        && data.disableFactoryReset is bool
+        && data.disableSafeBoot is bool
+        && data.disableUsbTransfer is bool
+        && data.disableUninstall is bool
+        && data.commandVersion is int && data.commandVersion >= 1
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmiPayment(data, deviceId) {
+      return data.keys().hasAll([
+          'ownerId', 'deviceId', 'installmentNumber', 'amount',
+          'paymentMethod', 'referenceNo', 'notes', 'paidAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'deviceId', 'installmentNumber', 'amount',
+          'paymentMethod', 'referenceNo', 'notes', 'paidAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.deviceId is string && data.deviceId == deviceId && data.deviceId.size() <= 64 && isValidId(data.deviceId)
+        && data.installmentNumber is int && data.installmentNumber >= 1 && data.installmentNumber <= 60
+        && data.amount is number && data.amount > 0 && data.amount <= 500000
+        && isValidPaymentMethod(data.paymentMethod)
+        && data.referenceNo is string && data.referenceNo.size() <= 64
+        && data.notes is string && data.notes.size() <= 200
+        && data.paidAt is timestamp;
+    }
+
+    function isValidDeviceCommand(data, deviceId) {
+      return data.keys().hasAll([
+          'ownerId', 'deviceId', 'commandType', 'message', 'issuedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'deviceId', 'commandType', 'message', 'issuedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.deviceId is string && data.deviceId == deviceId && data.deviceId.size() <= 64 && isValidId(data.deviceId)
+        && isValidCommandType(data.commandType)
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 280
+        && data.issuedAt is timestamp;
+    }
+
+    function isValidDevicePolicy(data) {
+      return data.keys().hasAll([
+          'ownerId', 'deviceId', 'activationKey', 'policyStatus',
+          'lockTitle', 'lockMessage', 'shopName', 'supportPhone', 'upiId',
+          'overdueAmount', 'nextDueDate', 'disableFactoryReset', 'disableSafeBoot',
+          'disableUsbTransfer', 'disableUninstall', 'commandVersion',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'deviceId', 'activationKey', 'policyStatus',
+          'lockTitle', 'lockMessage', 'shopName', 'supportPhone', 'upiId',
+          'overdueAmount', 'nextDueDate', 'disableFactoryReset', 'disableSafeBoot',
+          'disableUsbTransfer', 'disableUninstall', 'commandVersion',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId)
+        && data.deviceId is string && data.deviceId.size() <= 64 && isValidId(data.deviceId)
+        && data.activationKey is string && data.activationKey.size() >= 8 && data.activationKey.size() <= 32 && data.activationKey.matches('^[A-Z0-9\\-]+$')
+        && isValidPolicyStatus(data.policyStatus)
+        && data.lockTitle is string && data.lockTitle.size() >= 2 && data.lockTitle.size() <= 100
+        && data.lockMessage is string && data.lockMessage.size() >= 5 && data.lockMessage.size() <= 280
+        && data.shopName is string && data.shopName.size() >= 2 && data.shopName.size() <= 80
+        && isValidPhone(data.supportPhone)
+        && data.upiId is string && data.upiId.size() <= 80
+        && data.overdueAmount is number && data.overdueAmount >= 0 && data.overdueAmount <= 500000
+        && isValidDateString(data.nextDueDate)
+        && data.disableFactoryReset is bool
+        && data.disableSafeBoot is bool
+        && data.disableUsbTransfer is bool
+        && data.disableUninstall is bool
+        && data.commandVersion is int && data.commandVersion >= 1
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection: /retailers/{retailerId} ---
+    match /retailers/{retailerId} {
+      allow get: if isSignedIn() && isValidId(retailerId) && request.auth.uid == retailerId;
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(retailerId)
+        && request.auth.uid == retailerId
+        && isValidRetailerProfile(incoming(), retailerId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(retailerId)
+        && request.auth.uid == retailerId
+        && isValidRetailerProfile(incoming(), retailerId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'shopName', 'ownerName', 'supportPhone', 'upiId',
+          'dpcPackageName', 'dpcApkUrl', 'dpcChecksumSha256',
+          'defaultLockMessage', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    // --- Collection: /devices/{deviceId} ---
+    match /devices/{deviceId} {
+      allow get: if isSignedIn() && isValidId(deviceId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(deviceId)
+        && isValidFinancedDevice(incoming(), deviceId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().commandVersion == 1
+        && incoming().policyStatus != 'released'
+        && existsAfter(/databases/$(database)/documents/devicePolicies/$(incoming().policyToken));
+      allow update: if isVerifiedUser()
+        && isValidId(deviceId)
+        && isValidFinancedDevice(incoming(), deviceId)
+        && existing().ownerId == request.auth.uid
+        && existing().policyStatus != 'released'
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().activationKey == existing().activationKey
+        && incoming().policyToken == existing().policyToken
+        && incoming().imei1 == existing().imei1
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Lock, Unlock, Warning, or Enrollment status update (non-terminal)
+          (incoming().diff(existing()).affectedKeys().hasOnly([
+            'policyStatus', 'enrollmentStatus', 'lockMessage', 'commandVersion', 'updatedAt'
+          ]) && incoming().policyStatus != 'released' && incoming().enrollmentStatus != 'released' && incoming().commandVersion == existing().commandVersion + 1)
+          ||
+          // Action 2: Record EMI payment progress (optional auto-unlock)
+          (incoming().diff(existing()).affectedKeys().hasOnly([
+            'paidInstallments', 'remainingAmount', 'nextDueDate', 'policyStatus', 'commandVersion', 'updatedAt'
+          ]) && incoming().policyStatus != 'released' && incoming().paidInstallments >= existing().paidInstallments)
+          ||
+          // Action 3: Update DPC hardware restrictions
+          (incoming().diff(existing()).affectedKeys().hasOnly([
+            'disableFactoryReset', 'disableSafeBoot', 'disableUsbTransfer', 'disableUninstall', 'commandVersion', 'updatedAt'
+          ]) && incoming().commandVersion == existing().commandVersion + 1)
+          ||
+          // Action 4: Release Device (NOC) - terminal state
+          (incoming().diff(existing()).affectedKeys().hasOnly([
+            'policyStatus', 'enrollmentStatus', 'remainingAmount', 'paidInstallments',
+            'disableFactoryReset', 'disableSafeBoot', 'disableUsbTransfer', 'disableUninstall',
+            'commandVersion', 'updatedAt'
+          ]) && incoming().policyStatus == 'released' && incoming().enrollmentStatus == 'released')
+        );
+      allow delete: if isVerifiedUser()
+        && isValidId(deviceId)
+        && existing().ownerId == request.auth.uid
+        && existing().policyStatus == 'released';
+
+      // Subcollection: /devices/{deviceId}/payments/{paymentId}
+      match /payments/{paymentId} {
+        allow get: if isSignedIn()
+          && isValidId(deviceId)
+          && isValidId(paymentId)
+          && get(/databases/$(database)/documents/devices/$(deviceId)).data.ownerId == request.auth.uid;
+        allow list: if isSignedIn()
+          && isValidId(deviceId)
+          && existing().ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/devices/$(deviceId)).data.ownerId == request.auth.uid;
+        allow create: if isVerifiedUser()
+          && isValidId(deviceId)
+          && isValidId(paymentId)
+          && isValidEmiPayment(incoming(), deviceId)
+          && incoming().paidAt == request.time
+          && exists(/databases/$(database)/documents/devices/$(deviceId))
+          && get(/databases/$(database)/documents/devices/$(deviceId)).data.ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/devices/$(deviceId)).data.policyStatus != 'released';
+        allow update, delete: if false;
+      }
+
+      // Subcollection: /devices/{deviceId}/commands/{commandId}
+      match /commands/{commandId} {
+        allow get: if isSignedIn()
+          && isValidId(deviceId)
+          && isValidId(commandId)
+          && get(/databases/$(database)/documents/devices/$(deviceId)).data.ownerId == request.auth.uid;
+        allow list: if isSignedIn()
+          && isValidId(deviceId)
+          && existing().ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/devices/$(deviceId)).data.ownerId == request.auth.uid;
+        allow create: if isVerifiedUser()
+          && isValidId(deviceId)
+          && isValidId(commandId)
+          && isValidDeviceCommand(incoming(), deviceId)
+          && incoming().issuedAt == request.time
+          && existsAfter(/databases/$(database)/documents/devices/$(deviceId))
+          && getAfter(/databases/$(database)/documents/devices/$(deviceId)).data.ownerId == request.auth.uid;
+        allow update, delete: if false;
+      }
+    }
+
+    // --- Collection: /devicePolicies/{policyToken} ---
+    // Zero-PII policy document synced atomically with /devices/{deviceId}.
+    // Single-document get requires knowing the 32-char cryptographic policyToken so Android DPC clients
+    // can poll their lock policy without exposing customer PII; list is strictly owner-scoped.
+    match /devicePolicies/{policyToken} {
+      allow get: if isValidId(policyToken) && policyToken.size() >= 24 && policyToken.size() <= 64;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(policyToken)
+        && policyToken.size() >= 24 && policyToken.size() <= 64
+        && isValidDevicePolicy(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/devices/$(incoming().deviceId))
+        && getAfter(/databases/$(database)/documents/devices/$(incoming().deviceId)).data.ownerId == request.auth.uid
+        && getAfter(/databases/$(database)/documents/devices/$(incoming().deviceId)).data.policyToken == policyToken;
+      allow update: if isVerifiedUser()
+        && isValidId(policyToken)
+        && policyToken.size() >= 24 && policyToken.size() <= 64
+        && isValidDevicePolicy(incoming())
+        && existing().ownerId == request.auth.uid
+        && existing().policyStatus != 'released'
+        && incoming().ownerId == existing().ownerId
+        && incoming().deviceId == existing().deviceId
+        && incoming().activationKey == existing().activationKey
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'policyStatus', 'lockTitle', 'lockMessage', 'shopName', 'supportPhone', 'upiId',
+          'overdueAmount', 'nextDueDate', 'disableFactoryReset', 'disableSafeBoot',
+          'disableUsbTransfer', 'disableUninstall', 'commandVersion', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser()
+        && isValidId(policyToken)
+        && existing().ownerId == request.auth.uid
+        && existing().policyStatus == 'released';
+    }
+  }
+}

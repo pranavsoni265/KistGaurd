@@ -1,0 +1,448 @@
+{
+  "entities": {
+    "RetailerProfile": {
+      "title": "RetailerProfile",
+      "description": "Mobile retailer shop settings, contact details, and Android DPC APK provisioning defaults.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "shopName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "supportPhone": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 20,
+          "pattern": "^[0-9+\\-\\s]+$"
+        },
+        "upiId": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "dpcPackageName": {
+          "type": "string",
+          "maxLength": 100,
+          "pattern": "^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+)+$"
+        },
+        "dpcApkUrl": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "dpcChecksumSha256": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "defaultLockMessage": {
+          "type": "string",
+          "maxLength": 280
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "shopName",
+        "ownerName",
+        "supportPhone",
+        "upiId",
+        "dpcPackageName",
+        "dpcApkUrl",
+        "dpcChecksumSha256",
+        "defaultLockMessage",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FinancedDevice": {
+      "title": "FinancedDevice",
+      "description": "A mobile handset sold on EMI by a retailer, storing customer details, IMEI, EMI schedule, and remote lock state.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "activationKey": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9\\-]+$"
+        },
+        "policyToken": {
+          "type": "string",
+          "minLength": 24,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "customerName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "customerPhone": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 20,
+          "pattern": "^[0-9+\\-\\s]+$"
+        },
+        "deviceBrand": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "deviceModel": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "imei1": {
+          "type": "string",
+          "minLength": 15,
+          "maxLength": 15,
+          "pattern": "^[0-9]{15}$"
+        },
+        "imei2": {
+          "type": "string",
+          "maxLength": 15
+        },
+        "totalPrice": {
+          "type": "number"
+        },
+        "downPayment": {
+          "type": "number"
+        },
+        "loanAmount": {
+          "type": "number"
+        },
+        "tenureMonths": {
+          "type": "integer"
+        },
+        "monthlyEmi": {
+          "type": "number"
+        },
+        "paidInstallments": {
+          "type": "integer"
+        },
+        "remainingAmount": {
+          "type": "number"
+        },
+        "nextDueDate": {
+          "type": "string",
+          "maxLength": 20,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "policyStatus": {
+          "type": "string",
+          "enum": ["active", "warning", "locked", "released"]
+        },
+        "enrollmentStatus": {
+          "type": "string",
+          "enum": ["pending", "enrolled", "released"]
+        },
+        "lockMessage": {
+          "type": "string",
+          "maxLength": 280
+        },
+        "disableFactoryReset": {
+          "type": "boolean"
+        },
+        "disableSafeBoot": {
+          "type": "boolean"
+        },
+        "disableUsbTransfer": {
+          "type": "boolean"
+        },
+        "disableUninstall": {
+          "type": "boolean"
+        },
+        "commandVersion": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "activationKey",
+        "policyToken",
+        "customerName",
+        "customerPhone",
+        "deviceBrand",
+        "deviceModel",
+        "imei1",
+        "imei2",
+        "totalPrice",
+        "downPayment",
+        "loanAmount",
+        "tenureMonths",
+        "monthlyEmi",
+        "paidInstallments",
+        "remainingAmount",
+        "nextDueDate",
+        "policyStatus",
+        "enrollmentStatus",
+        "lockMessage",
+        "disableFactoryReset",
+        "disableSafeBoot",
+        "disableUsbTransfer",
+        "disableUninstall",
+        "commandVersion",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "EmiPayment": {
+      "title": "EmiPayment",
+      "description": "Immutable payment ledger entry for an EMI installment.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deviceId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "installmentNumber": {
+          "type": "integer"
+        },
+        "amount": {
+          "type": "number"
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["UPI", "Cash", "Bank Transfer", "Card"]
+        },
+        "referenceNo": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "paidAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "deviceId",
+        "installmentNumber",
+        "amount",
+        "paymentMethod",
+        "referenceNo",
+        "notes",
+        "paidAt"
+      ]
+    },
+    "DeviceCommand": {
+      "title": "DeviceCommand",
+      "description": "Immutable audit record of remote DPC lock, unlock, reminder, or release commands.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deviceId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "commandType": {
+          "type": "string",
+          "enum": [
+            "ENROLL_KEY_CREATED",
+            "DEVICE_ENROLLED",
+            "LOCK_DEVICE",
+            "UNLOCK_DEVICE",
+            "SEND_REMINDER",
+            "UPDATE_RESTRICTIONS",
+            "RELEASE_NOC"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 280
+        },
+        "issuedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "deviceId",
+        "commandType",
+        "message",
+        "issuedAt"
+      ]
+    },
+    "DevicePolicy": {
+      "title": "DevicePolicy",
+      "description": "Zero-PII device policy sync document keyed by high-entropy policyToken for real-time Android DPC and live simulator synchronization.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deviceId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "activationKey": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9\\-]+$"
+        },
+        "policyStatus": {
+          "type": "string",
+          "enum": ["active", "warning", "locked", "released"]
+        },
+        "lockTitle": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "lockMessage": {
+          "type": "string",
+          "maxLength": 280
+        },
+        "shopName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "supportPhone": {
+          "type": "string",
+          "maxLength": 20
+        },
+        "upiId": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "overdueAmount": {
+          "type": "number"
+        },
+        "nextDueDate": {
+          "type": "string",
+          "maxLength": 20,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "disableFactoryReset": {
+          "type": "boolean"
+        },
+        "disableSafeBoot": {
+          "type": "boolean"
+        },
+        "disableUsbTransfer": {
+          "type": "boolean"
+        },
+        "disableUninstall": {
+          "type": "boolean"
+        },
+        "commandVersion": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "deviceId",
+        "activationKey",
+        "policyStatus",
+        "lockTitle",
+        "lockMessage",
+        "shopName",
+        "supportPhone",
+        "upiId",
+        "overdueAmount",
+        "nextDueDate",
+        "disableFactoryReset",
+        "disableSafeBoot",
+        "disableUsbTransfer",
+        "disableUninstall",
+        "commandVersion",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/retailers/{retailerId}": {
+      "schema": {
+        "$ref": "#/entities/RetailerProfile"
+      },
+      "description": "Retailer shop settings and Android DPC APK defaults, isolated strictly to the authenticated retailer."
+    },
+    "/devices/{deviceId}": {
+      "schema": {
+        "$ref": "#/entities/FinancedDevice"
+      },
+      "description": "Financed customer handsets with PII and EMI schedules, isolated strictly to ownerId."
+    },
+    "/devices/{deviceId}/payments/{paymentId}": {
+      "schema": {
+        "$ref": "#/entities/EmiPayment"
+      },
+      "description": "Immutable EMI payment records belonging to a financed device."
+    },
+    "/devices/{deviceId}/commands/{commandId}": {
+      "schema": {
+        "$ref": "#/entities/DeviceCommand"
+      },
+      "description": "Immutable remote DPC command log belonging to a financed device."
+    },
+    "/devicePolicies/{policyToken}": {
+      "schema": {
+        "$ref": "#/entities/DevicePolicy"
+      },
+      "description": "Zero-PII device lock policy document synced with the retailer's FinancedDevice and read by the Android DPC client or live phone simulator."
+    }
+  }
+}

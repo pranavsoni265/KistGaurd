@@ -1,0 +1,118 @@
+package com.example.dpc
+
+import android.app.admin.DeviceAdminReceiver
+import android.app.admin.DevicePolicyManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.os.PersistableBundle
+import com.example.MainActivity
+import com.example.data.DpcConnectionConfig
+import com.example.data.KistGuardDefaults
+import com.example.data.KistGuardStore
+import com.example.data.KistGuardValidators
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+
+class KistGuardDeviceAdminReceiver : DeviceAdminReceiver() {
+
+    override fun onEnabled(context: Context, intent: Intent) {
+        super.onEnabled(context, intent)
+        val pendingResult = goAsync()
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            try {
+                val store = KistGuardStore(context)
+                store.appendAuditEntry(
+                    eventType = "ADMIN_ENABLED",
+                    summary = "KistGuard Device Admin privileges activated on handset."
+                )
+                PolicySyncJobService.schedulePeriodicSync(context)
+            } finally {
+                pendingResult.finish()
+            }
+        }
+    }
+
+    override fun onDisableRequested(context: Context, intent: Intent): CharSequence {
+        return "Disabling KistGuard Device Policy will interrupt EMI protection sync. Complete your EMI and receive NOC release from your retailer."
+    }
+
+    override fun onDisabled(context: Context, intent: Intent) {
+        super.onDisabled(context, intent)
+        val pendingResult = goAsync()
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            try {
+                KistGuardStore(context).appendAuditEntry(
+                    eventType = "ADMIN_DISABLED",
+                    summary = "Device Admin privileges were deactivated."
+                )
+            } finally {
+                pendingResult.finish()
+            }
+        }
+    }
+
+    override fun onProfileProvisioningComplete(context: Context, intent: Intent) {
+        super.onProfileProvisioningComplete(context, intent)
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
+        val admin = getComponentName(context)
+
+        val extras: PersistableBundle? =
+            intent.getParcelableExtra(DevicePolicyManager.EXTRA_PROVISIONING_ADMIN_EXTRAS_BUNDLE)
+
+        val token = extras?.getString("policyToken")
+            ?: extras?.getString("policy_token")
+            ?: ""
+        val projectId = extras?.getString("projectId")
+            ?: extras?.getString("firebaseProjectId")
+            ?: KistGuardDefaults.DEFAULT_FIREBASE_PROJECT_ID
+        val databaseId = extras?.getString("firestoreDatabaseId")
+            ?: extras?.getString("databaseId")
+            ?: KistGuardDefaults.DEFAULT_FIRESTORE_DATABASE_ID
+
+        val pendingResult = goAsync()
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            try {
+                val store = KistGuardStore(context)
+                if (KistGuardValidators.isValidPolicyToken(token)) {
+                    store.saveConfig(
+                        DpcConnectionConfig(
+                            projectId = projectId.ifBlank { KistGuardDefaults.DEFAULT_FIREBASE_PROJECT_ID },
+                            databaseId = databaseId.ifBlank { KistGuardDefaults.DEFAULT_FIRESTORE_DATABASE_ID },
+                            policyToken = token.trim(),
+                            enrolledAtMillis = System.currentTimeMillis()
+                        )
+                    )
+                    store.appendAuditEntry(
+                        eventType = "QR_PROVISIONED",
+                        summary = "Device provisioned via Android Enterprise QR extras bundle."
+                    )
+                    PolicySyncJobService.schedulePeriodicSync(context)
+                    PolicySyncCoordinator(context).syncNow(launchLockIfNeeded = true)
+                }
+
+                if (dpm != null && dpm.isProfileOwnerApp(context.packageName)) {
+                    dpm.setProfileName(admin, "KistGuard Protected")
+                    dpm.setProfileEnabled(admin)
+                } else if (dpm != null && dpm.isDeviceOwnerApp(context.packageName)) {
+                    runCatching { dpm.setOrganizationName(admin, "KistGuard EMI Protection") }
+                }
+
+                val launchIntent = Intent(context, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                }
+                context.startActivity(launchIntent)
+            } finally {
+                pendingResult.finish()
+            }
+        }
+    }
+
+    companion object {
+        fun getComponentName(context: Context): ComponentName {
+            return ComponentName(context.applicationContext, KistGuardDeviceAdminReceiver::class.java)
+        }
+    }
+}

@@ -1,0 +1,8 @@
+{
+  "name": "KistGuard — Retailer EMI Locker & Android DPC Console",
+  "description": "Mobile retailer EMI financing management console with remote device lock/unlock, QR provisioning, interactive customer phone simulator, and downloadable Android Device Policy Controller (DPC) Kotlin project.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
