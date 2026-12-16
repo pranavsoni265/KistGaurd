@@ -19,10 +19,8 @@ import com.example.data.RetailerStore
 import com.example.data.signOutGoogleAndFirebase
 import com.example.dpc.KistGuardNotificationHelper
 import com.example.dpc.KistGuardPolicyEnforcer
-import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
-import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -47,6 +45,7 @@ data class RetailerUiState(
     val statusFilter: PolicyStatus? = null,
     val bannerMessage: String? = null,
     val cloudAccount: CloudAccountState = CloudAccountState(),
+    val isFirebaseConfigured: Boolean = true,
     val isCloudBusy: Boolean = false,
     val cloudError: String? = null
 ) {
@@ -68,7 +67,8 @@ class RetailerViewModel(
     private val store: RetailerStore,
     private val enforcer: KistGuardPolicyEnforcer,
     private val notificationHelper: KistGuardNotificationHelper,
-    private val auth: FirebaseAuth = Firebase.auth
+    private val auth: FirebaseAuth?,
+    isFirebaseConfigured: Boolean = auth != null
 ) : ViewModel() {
 
     private val sys = enforcer.getSystemStatus()
@@ -82,7 +82,8 @@ class RetailerViewModel(
                 dpcPackageName = sys.packageName,
                 dpcChecksumSha256 = sys.apkSignatureSha256UrlSafe
             ),
-            cloudAccount = auth.currentUser.toAccountState()
+            cloudAccount = auth?.currentUser.toAccountState(),
+            isFirebaseConfigured = isFirebaseConfigured
         )
     )
     val uiState: StateFlow<RetailerUiState> = _uiState.asStateFlow()
@@ -115,12 +116,12 @@ class RetailerViewModel(
                 }
             }
         }
-        auth.addAuthStateListener(authStateListener)
+        auth?.addAuthStateListener(authStateListener)
     }
 
     override fun onCleared() {
         super.onCleared()
-        auth.removeAuthStateListener(authStateListener)
+        auth?.removeAuthStateListener(authStateListener)
         devicesObserverJob?.cancel()
     }
 
@@ -162,7 +163,7 @@ class RetailerViewModel(
                     if (firestoreError == null && error is CancellationException) throw error
                     val rootError = firestoreError ?: error
                     Log.w(TAG, "Error observing devices", rootError)
-                    if (auth.currentUser?.uid == uid) {
+                    if (auth?.currentUser?.uid == uid) {
                         _uiState.update {
                             it.copy(
                                 isCloudBusy = false,
@@ -200,7 +201,7 @@ class RetailerViewModel(
 
     fun selectDevice(deviceId: String) {
         _uiState.update { it.copy(selectedDeviceId = deviceId) }
-        val uid = auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: return
+        val uid = auth?.currentUser?.uid?.takeIf { it.isNotBlank() } ?: return
         viewModelScope.launch {
             repository.fetchDeviceSubcollections(uid, deviceId)
                 .onSuccess { (payments, commands) ->
@@ -257,7 +258,7 @@ class RetailerViewModel(
     }
 
     fun syncFromCloud(quiet: Boolean = false) {
-        val uid = auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: return
+        val uid = auth?.currentUser?.uid?.takeIf { it.isNotBlank() } ?: return
         viewModelScope.launch {
             syncFromCloudInternal(uid, quiet = quiet)
         }
@@ -342,7 +343,7 @@ class RetailerViewModel(
         devicesObserverJob = null
         activeUserId = null
         profileSyncedForUid = null
-        signOutGoogleAndFirebase(credentialManager, viewModelScope) {
+        signOutGoogleAndFirebase(credentialManager, viewModelScope, auth = auth) {
             _uiState.update {
                 it.copy(
                     cloudAccount = CloudAccountState(),
@@ -359,7 +360,7 @@ class RetailerViewModel(
     fun saveShopProfile(updated: RetailerProfile) {
         viewModelScope.launch {
             store.saveProfile(updated)
-            val uid = auth.currentUser?.uid?.takeIf { it.isNotBlank() }
+            val uid = auth?.currentUser?.uid?.takeIf { it.isNotBlank() }
             if (uid != null) {
                 syncProfileToCloud(uid, updated, successMsg = "Shop settings saved & synced to Cloud.")
             } else {
@@ -376,7 +377,7 @@ class RetailerViewModel(
         val updated = _uiState.value.profile.copy(dpcApkUrl = trimmed)
         viewModelScope.launch {
             store.saveProfile(updated)
-            val uid = auth.currentUser?.uid?.takeIf { it.isNotBlank() }
+            val uid = auth?.currentUser?.uid?.takeIf { it.isNotBlank() }
             if (uid != null) {
                 syncProfileToCloud(uid, updated, successMsg = "QR APK download URL updated & synced.")
             } else {
@@ -525,7 +526,7 @@ class RetailerViewModel(
             }
             onCreated(newDevice.id)
 
-            val uid = auth.currentUser?.uid?.takeIf { it.isNotBlank() }
+            val uid = auth?.currentUser?.uid?.takeIf { it.isNotBlank() }
             if (uid != null) {
                 runCloudMutation(
                     successBanner = "Registered & synced to Cloud (${newDevice.activationKey})."
@@ -586,7 +587,7 @@ class RetailerViewModel(
                     bannerMessage = "Demo handset ready (${demo.activationKey}). Try Lock / Reminder / Unlock!"
                 )
             }
-            val uid = auth.currentUser?.uid?.takeIf { it.isNotBlank() }
+            val uid = auth?.currentUser?.uid?.takeIf { it.isNotBlank() }
             if (uid != null) {
                 runCloudMutation(
                     successBanner = "Demo device synced to Cloud (${demo.activationKey})."
@@ -670,7 +671,7 @@ class RetailerViewModel(
 
         val profile = _uiState.value.profile
         persistUpdatedDevice(updatedDevice, "Command sent: ${commandType.label} (v${updatedDevice.commandVersion})") {
-            if (auth.currentUser?.uid?.isNotBlank() == true) {
+            if (auth?.currentUser?.uid?.isNotBlank() == true) {
                 runCloudMutation(
                     successBanner = "Cloud synced: ${commandType.label} (v${updatedDevice.commandVersion})"
                 ) {
@@ -706,7 +707,7 @@ class RetailerViewModel(
         )
         val profile = _uiState.value.profile
         persistUpdatedDevice(updated, "Marked ${current.activationKey} as Enrolled.") {
-            if (auth.currentUser?.uid?.isNotBlank() == true) {
+            if (auth?.currentUser?.uid?.isNotBlank() == true) {
                 runCloudMutation(
                     successBanner = "Enrolled status synced to Cloud (${current.activationKey})."
                 ) {
@@ -744,7 +745,7 @@ class RetailerViewModel(
         )
         val profile = _uiState.value.profile
         persistUpdatedDevice(updated, "Hardware restrictions updated (v${updated.commandVersion}).") {
-            if (auth.currentUser?.uid?.isNotBlank() == true) {
+            if (auth?.currentUser?.uid?.isNotBlank() == true) {
                 runCloudMutation(
                     successBanner = "Restrictions synced to Cloud (v${updated.commandVersion})."
                 ) {
@@ -809,7 +810,7 @@ class RetailerViewModel(
         val profile = _uiState.value.profile
         val msg = "Recorded EMI #$nextInstallment (₹${amount.toInt()})${if (shouldUnlock) " · Device Unlocked!" else ""}"
         persistUpdatedDevice(updated, msg) {
-            if (auth.currentUser?.uid?.isNotBlank() == true) {
+            if (auth?.currentUser?.uid?.isNotBlank() == true) {
                 runCloudMutation(
                     successBanner = "Cloud synced: $msg"
                 ) {
@@ -837,7 +838,7 @@ class RetailerViewModel(
                     bannerMessage = "Removed device record."
                 )
             }
-            if (auth.currentUser?.uid?.isNotBlank() == true && target.policyStatus == PolicyStatus.RELEASED) {
+            if (auth?.currentUser?.uid?.isNotBlank() == true && target.policyStatus == PolicyStatus.RELEASED) {
                 runCloudMutation(
                     successBanner = "Removed NOC record from Cloud."
                 ) {

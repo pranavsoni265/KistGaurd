@@ -15,6 +15,7 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
@@ -35,6 +36,17 @@ private tailrec fun Context?.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+fun ensureFirebaseInitialized(context: Context): Boolean {
+    val appContext = context.applicationContext
+    return runCatching {
+        if (FirebaseApp.getApps(appContext).isNotEmpty()) {
+            true
+        } else {
+            FirebaseApp.initializeApp(appContext) != null
+        }
+    }.getOrDefault(false)
 }
 
 private fun resolveWebClientId(context: Context): String? {
@@ -58,7 +70,11 @@ fun attemptAutoSignIn(
     onAuthSuccess: (FirebaseUser) -> Unit,
     onUnauthenticated: () -> Unit = {}
 ) {
-    val existing = Firebase.auth.currentUser
+    if (!ensureFirebaseInitialized(context)) {
+        onUnauthenticated()
+        return
+    }
+    val existing = runCatching { Firebase.auth.currentUser }.getOrNull()
     if (existing != null) {
         onAuthSuccess(existing)
         return
@@ -117,6 +133,10 @@ fun launchGoogleSignIn(
     onAuthError: (String) -> Unit,
     onAuthCancelled: () -> Unit = {}
 ) {
+    if (!ensureFirebaseInitialized(context)) {
+        onAuthError("Firebase configuration (google-services.json) is missing in this APK build. Rebuild from AI Studio or add GOOGLE_SERVICES_JSON secret in GitHub.")
+        return
+    }
     val activity = context.findActivity() ?: run {
         onAuthError("Unable to launch Google Sign-In without an Activity context.")
         return
@@ -166,6 +186,7 @@ fun launchGoogleSignIn(
 fun signOutGoogleAndFirebase(
     credentialManager: CredentialManager,
     scope: CoroutineScope,
+    auth: FirebaseAuth? = null,
     onSignOutComplete: () -> Unit = {}
 ) {
     scope.launch {
@@ -175,7 +196,7 @@ fun signOutGoogleAndFirebase(
             } catch (e: Exception) {
                 Log.w(AUTH_TAG, "Failed to clear credential state: ${e.message}")
             } finally {
-                Firebase.auth.signOut()
+                runCatching { auth?.signOut() }
                 onSignOutComplete()
             }
         }

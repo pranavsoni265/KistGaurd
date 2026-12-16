@@ -74,6 +74,7 @@ import com.example.data.PaymentMethod
 import com.example.data.RetailerFirestoreRepository
 import com.example.data.RetailerStore
 import com.example.data.attemptAutoSignIn
+import com.example.data.ensureFirebaseInitialized
 import com.example.data.launchGoogleSignIn
 import com.example.dpc.KistGuardNotificationHelper
 import com.example.dpc.KistGuardPolicyEnforcer
@@ -88,6 +89,8 @@ import com.example.ui.screens.RetailerDevicesScreen
 import com.example.ui.screens.RetailerShopSettingsScreen
 import com.example.ui.screens.SyncAuditScreen
 import com.example.ui.theme.KistGuardTheme
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.launch
 
@@ -170,7 +173,17 @@ fun KistGuardApp(
                     "APPLICATION_KEY missing from CreationExtras"
                 }
                 val databaseId = app.getString(R.string.firestore_database_id)
-                val db = FirebaseFirestore.getInstance(databaseId)
+                val firebaseReady = ensureFirebaseInitialized(app)
+                val db = if (firebaseReady) {
+                    runCatching { FirebaseFirestore.getInstance(databaseId) }.getOrNull()
+                } else {
+                    null
+                }
+                val auth = if (firebaseReady) {
+                    runCatching { Firebase.auth }.getOrNull()
+                } else {
+                    null
+                }
                 val enforcer = KistGuardPolicyEnforcer(app)
                 val sys = enforcer.getSystemStatus()
                 val store = RetailerStore(
@@ -178,13 +191,15 @@ fun KistGuardApp(
                     defaultPackageName = sys.packageName,
                     defaultChecksum = sys.apkSignatureSha256UrlSafe
                 )
-                val repository = RetailerFirestoreRepository(db)
+                val repository = RetailerFirestoreRepository(db = db, auth = auth)
                 val notificationHelper = KistGuardNotificationHelper(app)
                 RetailerViewModel(
                     repository = repository,
                     store = store,
                     enforcer = enforcer,
-                    notificationHelper = notificationHelper
+                    notificationHelper = notificationHelper,
+                    auth = auth,
+                    isFirebaseConfigured = db != null && auth != null
                 )
             }
         }
@@ -222,8 +237,11 @@ fun KistGuardApp(
         )
     }
 
-    LaunchedEffect(effectiveMode) {
-        if (effectiveMode == AppMode.RETAILER && !retailerState.isCloudSyncActive) {
+    LaunchedEffect(effectiveMode, retailerState.isFirebaseConfigured) {
+        if (effectiveMode == AppMode.RETAILER &&
+            retailerState.isFirebaseConfigured &&
+            !retailerState.isCloudSyncActive
+        ) {
             attemptAutoSignIn(
                 context = context,
                 credentialManager = credentialManager,

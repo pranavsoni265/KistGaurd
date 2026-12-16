@@ -14,58 +14,79 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 
 class RetailerFirestoreRepository(
-    private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = Firebase.auth
+    private val db: FirebaseFirestore?,
+    private val auth: FirebaseAuth?
 ) {
     constructor(context: Context) : this(
-        FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        )
+        db = if (ensureFirebaseInitialized(context)) {
+            runCatching {
+                FirebaseFirestore.getInstance(
+                    context.applicationContext.getString(R.string.firestore_database_id)
+                )
+            }.getOrNull()
+        } else {
+            null
+        },
+        auth = if (ensureFirebaseInitialized(context)) {
+            runCatching { Firebase.auth }.getOrNull()
+        } else {
+            null
+        }
     )
 
+    private fun requireDb(): FirebaseFirestore {
+        return db ?: throw IllegalStateException("Firebase is not configured in this APK build.")
+    }
+
     private fun requireUserId(): String {
-        return auth.currentUser?.uid?.takeIf { it.isNotBlank() }
+        return auth?.currentUser?.uid?.takeIf { it.isNotBlank() }
             ?: throw IllegalStateException("Sign in with Google before accessing KistGuard Cloud.")
     }
 
-    fun observeDevices(userId: String): Flow<List<FinancedDeviceRecord>> = flow {
-        val uid = requireUserId()
-        check(uid == userId) { "Signed-in Google account changed; refusing cross-user query." }
-        val path = "devices"
-        emitAll(
-            db.collection(path)
-                .whereEqualTo("ownerId", uid)
-                .snapshots()
-                .map { snapshot ->
-                    snapshot.documents
-                        .mapNotNull { doc -> parseDeviceDocument(doc) }
-                        .sortedByDescending { it.updatedAtMillis }
-                }
-                .catch { error ->
-                    val firestoreError = generateSequence(error) { it.cause }
-                        .filterIsInstance<FirebaseFirestoreException>()
-                        .firstOrNull()
-                    if (firestoreError == null && error is CancellationException) throw error
-                    val exceptionToLog = firestoreError ?: (error as? Exception)
-                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
-                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+    fun observeDevices(userId: String): Flow<List<FinancedDeviceRecord>> {
+        val firestore = db ?: return emptyFlow()
+        val firebaseAuth = auth ?: return emptyFlow()
+        return flow {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in Google account changed; refusing cross-user query." }
+            val path = "devices"
+            emitAll(
+                firestore.collection(path)
+                    .whereEqualTo("ownerId", uid)
+                    .snapshots()
+                    .map { snapshot ->
+                        snapshot.documents
+                            .mapNotNull { doc -> parseDeviceDocument(doc) }
+                            .sortedByDescending { it.updatedAtMillis }
                     }
-                    throw (firestoreError ?: error)
-                }
-        )
+                    .catch { error ->
+                        val firestoreError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (firestoreError == null && error is CancellationException) throw error
+                        val exceptionToLog = firestoreError ?: (error as? Exception)
+                        if (exceptionToLog != null && firebaseAuth.currentUser?.uid == uid) {
+                            handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                        }
+                        throw (firestoreError ?: error)
+                    }
+            )
+        }
     }
 
     suspend fun fetchDevicesWithHistory(userId: String): Result<List<FinancedDeviceRecord>> {
         val path = "devices"
         return try {
+            val firestore = requireDb()
             val uid = requireUserId()
             check(uid == userId) { "Signed-in Google account changed; refusing cross-user query." }
-            val querySnap = db.collection(path)
+            val querySnap = firestore.collection(path)
                 .whereEqualTo("ownerId", uid)
                 .get()
                 .await()
@@ -90,6 +111,7 @@ class RetailerFirestoreRepository(
     ): Result<Pair<List<EmiPaymentRecord>, List<RetailerDeviceCommandRecord>>> {
         val path = "devices/$deviceId"
         return try {
+            requireDb()
             val uid = requireUserId()
             check(uid == userId) { "Signed-in Google account changed; refusing cross-user query." }
             val payments = fetchPaymentsForDevice(uid, deviceId)
@@ -106,7 +128,7 @@ class RetailerFirestoreRepository(
     private suspend fun fetchPaymentsForDevice(uid: String, deviceId: String): List<EmiPaymentRecord> {
         val path = "devices/$deviceId/payments"
         return try {
-            val snap = db.collection("devices")
+            val snap = requireDb().collection("devices")
                 .document(deviceId)
                 .collection("payments")
                 .whereEqualTo("ownerId", uid)
@@ -143,7 +165,7 @@ class RetailerFirestoreRepository(
     private suspend fun fetchCommandsForDevice(uid: String, deviceId: String): List<RetailerDeviceCommandRecord> {
         val path = "devices/$deviceId/commands"
         return try {
-            val snap = db.collection("devices")
+            val snap = requireDb().collection("devices")
                 .document(deviceId)
                 .collection("commands")
                 .whereEqualTo("ownerId", uid)
@@ -177,10 +199,11 @@ class RetailerFirestoreRepository(
         fallbackPkg: String,
         fallbackChecksum: String
     ): Result<RetailerProfile?> {
-        var docPath = "retailers/${auth.currentUser?.uid ?: "unauthenticated"}"
+        var docPath = "retailers/${auth?.currentUser?.uid ?: "unauthenticated"}"
         return try {
+            val firestore = requireDb()
             val uid = requireUserId()
-            val docRef = db.collection("retailers").document(uid)
+            val docRef = firestore.collection("retailers").document(uid)
             docPath = docRef.path
             val snapshot = docRef.get().await()
             if (!snapshot.exists()) {
@@ -211,10 +234,11 @@ class RetailerFirestoreRepository(
         profile: RetailerProfile,
         isCreate: Boolean
     ): Result<Unit> {
-        var docPath = "retailers/${auth.currentUser?.uid ?: "unauthenticated"}"
+        var docPath = "retailers/${auth?.currentUser?.uid ?: "unauthenticated"}"
         return try {
+            val firestore = requireDb()
             val uid = requireUserId()
-            val docRef = db.collection("retailers").document(uid)
+            val docRef = firestore.collection("retailers").document(uid)
             docPath = docRef.path
             val cleanShop = sanitizeShopName(profile.shopName)
             val cleanOwner = sanitizeOwnerName(profile.ownerName)
@@ -269,11 +293,12 @@ class RetailerFirestoreRepository(
     ): Result<Unit> {
         val docPath = "devices/${device.id}"
         return try {
+            val firestore = requireDb()
             val uid = requireUserId()
-            val batch = db.batch()
+            val batch = firestore.batch()
 
-            val deviceRef = db.collection("devices").document(device.id)
-            val policyRef = db.collection("devicePolicies").document(device.policyToken)
+            val deviceRef = firestore.collection("devices").document(device.id)
+            val policyRef = firestore.collection("devicePolicies").document(device.policyToken)
             val initialCmd = device.commands.firstOrNull() ?: RetailerDeviceCommandRecord(
                 id = RetailerGenerators.generateId("cmd"),
                 commandType = RetailerCommandType.ENROLL_KEY_CREATED,
@@ -355,10 +380,11 @@ class RetailerFirestoreRepository(
     ): Result<Unit> {
         val docPath = "devices/${device.id}"
         return try {
+            val firestore = requireDb()
             val uid = requireUserId()
-            val batch = db.batch()
-            val deviceRef = db.collection("devices").document(device.id)
-            val policyRef = db.collection("devicePolicies").document(device.policyToken)
+            val batch = firestore.batch()
+            val deviceRef = firestore.collection("devices").document(device.id)
+            val policyRef = firestore.collection("devicePolicies").document(device.policyToken)
             val cmdRef = deviceRef.collection("commands").document(command.id)
 
             batch.update(
@@ -390,10 +416,11 @@ class RetailerFirestoreRepository(
     ): Result<Unit> {
         val docPath = "devices/${device.id}"
         return try {
+            val firestore = requireDb()
             val uid = requireUserId()
-            val batch = db.batch()
-            val deviceRef = db.collection("devices").document(device.id)
-            val policyRef = db.collection("devicePolicies").document(device.policyToken)
+            val batch = firestore.batch()
+            val deviceRef = firestore.collection("devices").document(device.id)
+            val policyRef = firestore.collection("devicePolicies").document(device.policyToken)
             val cmdRef = deviceRef.collection("commands").document(command.id)
 
             batch.update(
@@ -427,10 +454,11 @@ class RetailerFirestoreRepository(
     ): Result<Unit> {
         val docPath = "devices/${device.id}"
         return try {
+            val firestore = requireDb()
             val uid = requireUserId()
-            val batch = db.batch()
-            val deviceRef = db.collection("devices").document(device.id)
-            val policyRef = db.collection("devicePolicies").document(device.policyToken)
+            val batch = firestore.batch()
+            val deviceRef = firestore.collection("devices").document(device.id)
+            val policyRef = firestore.collection("devicePolicies").document(device.policyToken)
             val payRef = deviceRef.collection("payments").document(payment.id)
 
             batch.update(
@@ -479,10 +507,11 @@ class RetailerFirestoreRepository(
     ): Result<Unit> {
         val docPath = "devices/${device.id}"
         return try {
+            val firestore = requireDb()
             val uid = requireUserId()
-            val batch = db.batch()
-            val deviceRef = db.collection("devices").document(device.id)
-            val policyRef = db.collection("devicePolicies").document(device.policyToken)
+            val batch = firestore.batch()
+            val deviceRef = firestore.collection("devices").document(device.id)
+            val policyRef = firestore.collection("devicePolicies").document(device.policyToken)
             val cmdRef = deviceRef.collection("commands").document(command.id)
 
             batch.update(
@@ -515,10 +544,11 @@ class RetailerFirestoreRepository(
     suspend fun deleteReleasedDeviceAtomic(device: FinancedDeviceRecord): Result<Unit> {
         val docPath = "devices/${device.id}"
         return try {
+            val firestore = requireDb()
             requireUserId()
-            val batch = db.batch()
-            batch.delete(db.collection("devices").document(device.id))
-            batch.delete(db.collection("devicePolicies").document(device.policyToken))
+            val batch = firestore.batch()
+            batch.delete(firestore.collection("devices").document(device.id))
+            batch.delete(firestore.collection("devicePolicies").document(device.policyToken))
             batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {

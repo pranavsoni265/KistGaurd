@@ -431,19 +431,22 @@ private fun CloudSyncStatusBanner(
                     )
                     Column {
                         Text(
-                            text = if (uiState.isCloudSyncActive) {
-                                "Cloud Sync Active"
-                            } else {
-                                "Connect Google Cloud Sync"
+                            text = when {
+                                uiState.isCloudSyncActive -> "Cloud Sync Active"
+                                !uiState.isFirebaseConfigured -> "Local Mode (Firebase Config Missing)"
+                                else -> "Connect Google Cloud Sync"
                             },
                             style = MaterialTheme.typography.labelLarge,
                             color = accentColor
                         )
                         Text(
-                            text = if (uiState.isCloudSyncActive) {
-                                "${uiState.cloudAccount.email.ifBlank { uiState.cloudAccount.displayName }} · Live across phones"
-                            } else {
-                                "1-tap Google Sign-In to control real customer phones"
+                            text = when {
+                                uiState.isCloudSyncActive ->
+                                    "${uiState.cloudAccount.email.ifBlank { uiState.cloudAccount.displayName }} · Live across phones"
+                                !uiState.isFirebaseConfigured ->
+                                    "Build APK from AI Studio or add GOOGLE_SERVICES_JSON secret in GitHub for Cloud Sync"
+                                else ->
+                                    "1-tap Google Sign-In to control real customer phones"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant

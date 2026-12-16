@@ -128,4 +128,36 @@ class ExampleRobolectricTest {
         assertNotNull(qrBitmap)
         assertEquals(256, qrBitmap?.width)
     }
+
+    @Test
+    fun `MainActivity launches cleanly without crashing`() {
+        val controller = org.robolectric.Robolectric.buildActivity(MainActivity::class.java)
+            .create()
+            .start()
+            .resume()
+        assertNotNull(controller.get())
+    }
+
+    @Test
+    fun `RetailerViewModel survives missing Firebase without crashing`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = com.example.data.RetailerFirestoreRepository(db = null, auth = null)
+        val enforcer = com.example.dpc.KistGuardPolicyEnforcer(context)
+        val sys = enforcer.getSystemStatus()
+        val store = com.example.data.RetailerStore(
+            context = context,
+            defaultPackageName = sys.packageName,
+            defaultChecksum = sys.apkSignatureSha256UrlSafe
+        )
+        val vm = com.example.ui.RetailerViewModel(
+            repository = repo,
+            store = store,
+            enforcer = enforcer,
+            notificationHelper = com.example.dpc.KistGuardNotificationHelper(context),
+            auth = null,
+            isFirebaseConfigured = false
+        )
+        assertEquals(false, vm.uiState.value.isFirebaseConfigured)
+        assertEquals(false, vm.uiState.value.isCloudSyncActive)
+    }
 }

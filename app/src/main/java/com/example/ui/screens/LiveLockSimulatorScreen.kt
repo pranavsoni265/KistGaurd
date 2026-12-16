@@ -808,18 +808,21 @@ private fun FirebaseCloudAccountCard(
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (uiState.isCloudSyncActive) {
-                            "Firebase Cloud Sync Connected"
-                        } else {
-                            "Firebase Cloud Sync (Real Phone Lock)"
+                        text = when {
+                            uiState.isCloudSyncActive -> "Firebase Cloud Sync Connected"
+                            !uiState.isFirebaseConfigured -> "Firebase Config Missing in This APK"
+                            else -> "Firebase Cloud Sync (Real Phone Lock)"
                         },
                         style = MaterialTheme.typography.titleMedium
                     )
                     Text(
-                        text = if (uiState.isCloudSyncActive) {
-                            "Signed in as ${account.email.ifBlank { account.displayName }} · Synced to KistGuard Cloud"
-                        } else {
-                            "Sign in with Google once so registered phones & Lock/Unlock sync live to customer devices."
+                        text = when {
+                            uiState.isCloudSyncActive ->
+                                "Signed in as ${account.email.ifBlank { account.displayName }} · Synced to KistGuard Cloud"
+                            !uiState.isFirebaseConfigured ->
+                                "Local & DPC modes work offline. To enable Google Sign-In, generate APK in AI Studio or set GOOGLE_SERVICES_JSON in GitHub Secrets."
+                            else ->
+                                "Sign in with Google once so registered phones & Lock/Unlock sync live to customer devices."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
