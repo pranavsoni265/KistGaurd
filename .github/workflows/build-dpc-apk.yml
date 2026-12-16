@@ -62,6 +62,9 @@ jobs:
 
       - name: Build KistGuard DPC APK
         run: |
+          if [ -n "${{ secrets.FIREBASE_WEB_API_KEY }}" ]; then
+            echo "FIREBASE_WEB_API_KEY=${{ secrets.FIREBASE_WEB_API_KEY }}" > .env
+          fi
           if [ -f ./gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
             chmod +x ./gradlew
             ./gradlew assembleDebug --no-daemon

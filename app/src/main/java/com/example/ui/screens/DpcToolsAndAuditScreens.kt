@@ -557,7 +557,7 @@ fun SyncAuditScreen(
 @Composable
 private fun AuditLogRow(entry: SyncAuditEntry) {
     val accent = when (entry.eventType) {
-        "LOCK_ENFORCED", "SYNC_ERROR" -> Crimson600
+        "LOCK_ENFORCED", "SYNC_ERROR", "OFFLINE_AUTO_LOCKED", "OFFLINE_PIN_LOCKED" -> Crimson600
         "WARNING_ACTIVE" -> Amber600
         "NOC_RELEASED", "NOC_UNLINKED" -> Teal600
         else -> Emerald600

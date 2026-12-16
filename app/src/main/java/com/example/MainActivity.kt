@@ -383,7 +383,10 @@ fun KistGuardApp(
                             onUpdateRestrictions = retailerViewModel::updateRestrictions,
                             onRecordPayment = retailerViewModel::recordPayment,
                             onDeleteReleased = retailerViewModel::deleteReleasedDevice,
-                            onCopyMessage = showMessage
+                            onCopyMessage = showMessage,
+                            onSyncCloudNow = { retailerViewModel.syncFromCloud(quiet = false) },
+                            onRefreshVerification = retailerViewModel::refreshCloudSessionAndSync,
+                            onOpenCloudSettings = { activeRetailerTab = RetailerTab.SETTINGS }
                         )
 
                         RetailerTab.SIMULATOR -> LiveLockSimulatorScreen(
@@ -414,7 +417,14 @@ fun KistGuardApp(
                             onSwitchToCustomerDpc = {
                                 retailerViewModel.switchMode(AppMode.CUSTOMER_DPC)
                             },
-                            onCopyMessage = showMessage
+                            onCopyMessage = showMessage,
+                            onSignInCloud = retailerViewModel::signInCloud,
+                            onSignUpCloud = retailerViewModel::signUpCloud,
+                            onResendVerification = retailerViewModel::resendVerificationEmail,
+                            onRefreshCloudVerification = retailerViewModel::refreshCloudSessionAndSync,
+                            onSyncCloudNow = { retailerViewModel.syncFromCloud(quiet = false) },
+                            onSignOutCloud = retailerViewModel::signOutCloud,
+                            onClearCloudError = retailerViewModel::clearCloudError
                         )
                     }
                 } else {
@@ -439,7 +449,10 @@ fun KistGuardApp(
                                 onSyncNow = { dpcViewModel.syncNow(launchLockIfNeeded = true) },
                                 onOpenLockScreen = { dpcViewModel.launchLockScreen(preview = false) },
                                 onReleaseNoc = dpcViewModel::releaseNocAndUnlink,
-                                onCopyMessage = showMessage
+                                onCopyMessage = showMessage,
+                                onOfflineUnlockWithPin = dpcViewModel::unlockOfflineWithPin,
+                                onOfflineLockWithPin = dpcViewModel::lockOfflineWithPin,
+                                onRunOfflineCheck = dpcViewModel::runOfflineDueDateCheck
                             )
 
                             KistGuardTab.DPC_TOOLS -> DpcToolsScreen(

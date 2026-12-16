@@ -106,6 +106,14 @@ class KistGuardPolicyEnforcer(private val context: Context) {
                         policy.disableUninstall
                     )
                     runCatching {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            manager.setAutoTimeEnabled(adminComponent, true)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            manager.setAutoTimeRequired(adminComponent, true)
+                        }
+                    }
+                    runCatching {
                         manager.setUninstallBlocked(
                             adminComponent,
                             appContext.packageName,

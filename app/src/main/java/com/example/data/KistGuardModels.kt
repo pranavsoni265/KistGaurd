@@ -121,7 +121,9 @@ data class StoredDpcState(
     val lastSyncMillis: Long = 0L,
     val lastSyncError: String? = null,
     val lastRawJson: String = "",
-    val auditEntries: List<SyncAuditEntry> = emptyList()
+    val auditEntries: List<SyncAuditEntry> = emptyList(),
+    val offlineUnlockedVersion: Int = 0,
+    val usedOfflineCodes: List<String> = emptyList()
 )
 
 sealed class PolicyFetchResult {

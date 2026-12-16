@@ -31,15 +31,20 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.MarkEmailRead
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -47,6 +52,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
@@ -87,6 +93,7 @@ import com.example.data.PaymentMethod
 import com.example.data.PolicyStatus
 import com.example.data.RetailerGenerators
 import com.example.data.RetailerProfile
+import com.example.dpc.OfflineUnlockCodec
 import com.example.dpc.QrProvisioningUtils
 import com.example.ui.RetailerUiState
 import com.example.ui.theme.Amber600
@@ -132,7 +139,10 @@ fun RetailerDevicesScreen(
     onUpdateRestrictions: (String, Boolean, Boolean, Boolean, Boolean) -> Unit,
     onRecordPayment: (String, Double, PaymentMethod, String, String, Boolean) -> String?,
     onDeleteReleased: (String) -> Unit,
-    onCopyMessage: (String) -> Unit
+    onCopyMessage: (String) -> Unit,
+    onSyncCloudNow: () -> Unit,
+    onRefreshVerification: () -> Unit,
+    onOpenCloudSettings: () -> Unit
 ) {
     val context = LocalContext.current
     var showRegisterDialog by rememberSaveable { mutableStateOf(false) }
@@ -167,6 +177,16 @@ fun RetailerDevicesScreen(
             contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 92.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            // Cloud Sync Status Banner
+            item {
+                CloudSyncStatusBanner(
+                    uiState = uiState,
+                    onSyncCloudNow = onSyncCloudNow,
+                    onRefreshVerification = onRefreshVerification,
+                    onOpenCloudSettings = onOpenCloudSettings
+                )
+            }
+
             // Retailer Portfolio Overview Hero Card
             item {
                 PortfolioOverviewCard(
@@ -357,6 +377,155 @@ fun RetailerDevicesScreen(
                 err
             }
         )
+    }
+}
+
+@Composable
+private fun CloudSyncStatusBanner(
+    uiState: RetailerUiState,
+    onSyncCloudNow: () -> Unit,
+    onRefreshVerification: () -> Unit,
+    onOpenCloudSettings: () -> Unit
+) {
+    val containerColor: Color
+    val borderColor: Color
+    val accentColor: Color
+    val icon = when {
+        uiState.isCloudSyncActive -> Icons.Filled.CloudDone
+        uiState.hasUnverifiedEmail -> Icons.Filled.MarkEmailRead
+        else -> Icons.Filled.CloudOff
+    }
+
+    when {
+        uiState.isCloudSyncActive -> {
+            containerColor = Emerald600.copy(alpha = 0.10f)
+            borderColor = Emerald600.copy(alpha = 0.35f)
+            accentColor = Emerald600
+        }
+        uiState.hasUnverifiedEmail -> {
+            containerColor = Amber600.copy(alpha = 0.12f)
+            borderColor = Amber600.copy(alpha = 0.40f)
+            accentColor = Amber600
+        }
+        else -> {
+            containerColor = Indigo600.copy(alpha = 0.10f)
+            borderColor = Indigo600.copy(alpha = 0.35f)
+            accentColor = Indigo600
+        }
+    }
+
+    Surface(
+        color = containerColor,
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, borderColor, RoundedCornerShape(16.dp))
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = accentColor,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Column {
+                        Text(
+                            text = when {
+                                uiState.isCloudSyncActive -> "Cloud Sync Active"
+                                uiState.hasUnverifiedEmail -> "Verify Email to Sync"
+                                else -> "Offline Mode (No Cloud Sync)"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            color = accentColor
+                        )
+                        Text(
+                            text = when {
+                                uiState.isCloudSyncActive -> "${uiState.cloudSession.email} · Live across phones"
+                                uiState.hasUnverifiedEmail -> "Check inbox for ${uiState.cloudSession.email}"
+                                else -> "Sign in at Shop & QR to control real customer phones"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                if (uiState.isCloudBusy) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(22.dp),
+                        strokeWidth = 2.5.dp,
+                        color = accentColor
+                    )
+                } else {
+                    when {
+                        uiState.isCloudSyncActive -> {
+                            OutlinedButton(
+                                onClick = onSyncCloudNow,
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .height(36.dp)
+                                    .testTag("cloud_banner_sync_button")
+                            ) {
+                                Icon(Icons.Filled.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Sync", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+
+                        uiState.hasUnverifiedEmail -> {
+                            Button(
+                                onClick = onRefreshVerification,
+                                colors = ButtonDefaults.buttonColors(containerColor = Amber600),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .height(36.dp)
+                                    .testTag("cloud_banner_refresh_button")
+                            ) {
+                                Text("Refresh", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+
+                        else -> {
+                            Button(
+                                onClick = onOpenCloudSettings,
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .height(36.dp)
+                                    .testTag("cloud_banner_connect_button")
+                            ) {
+                                Icon(Icons.Filled.CloudSync, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Connect", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                }
+            }
+
+            uiState.cloudError?.let { err ->
+                Text(
+                    text = err,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+        }
     }
 }
 
@@ -924,6 +1093,55 @@ private fun DeviceManagementSheet(
                     Text("Unlock")
                 }
             }
+
+            HorizontalDivider()
+            val offlineUnlockPin = remember(device.policyToken, device.activationKey, device.commandVersion) {
+                OfflineUnlockCodec.formatPinDisplay(
+                    OfflineUnlockCodec.generateOfflineUnlockCode(
+                        policyToken = device.policyToken,
+                        activationKey = device.activationKey,
+                        commandVersion = device.commandVersion
+                    )
+                )
+            }
+            val offlineLockPin = remember(device.policyToken, device.activationKey, device.commandVersion) {
+                OfflineUnlockCodec.formatPinDisplay(
+                    OfflineUnlockCodec.generateOfflineLockCode(
+                        policyToken = device.policyToken,
+                        activationKey = device.activationKey,
+                        commandVersion = device.commandVersion
+                    )
+                )
+            }
+
+            Text(text = "Offline Lock & Unlock PINs (Today)", style = MaterialTheme.typography.titleMedium)
+            Text(
+                text = "Customer phone automatically offline-locks after ${device.nextDueDate}. Read the 8-digit Offline PIN below over phone call/SMS when customer has no internet.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            CopyableCredentialRow(
+                label = "Offline Unlock PIN (Valid Today)",
+                value = offlineUnlockPin,
+                testTag = "copy_offline_unlock_pin",
+                onCopy = {
+                    val raw = offlineUnlockPin.filter(Char::isDigit)
+                    copyValue(context, "Offline Unlock PIN", raw)
+                    onCopyMessage("Copied Offline Unlock PIN: $offlineUnlockPin")
+                }
+            )
+
+            CopyableCredentialRow(
+                label = "Offline Lock PIN (Valid Today)",
+                value = offlineLockPin,
+                testTag = "copy_offline_lock_pin",
+                onCopy = {
+                    val raw = offlineLockPin.filter(Char::isDigit)
+                    copyValue(context, "Offline Lock PIN", raw)
+                    onCopyMessage("Copied Offline Lock PIN: $offlineLockPin")
+                }
+            )
 
             HorizontalDivider()
             Text(text = "Hardware Tamper Protection", style = MaterialTheme.typography.titleMedium)

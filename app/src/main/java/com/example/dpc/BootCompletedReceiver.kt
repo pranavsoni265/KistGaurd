@@ -27,7 +27,9 @@ class BootCompletedReceiver : BroadcastReceiver() {
                 val state = store.getCurrentState()
                 if (state.config.isConfigured) {
                     PolicySyncJobService.schedulePeriodicSync(context)
+                    OfflineLockCheckJobService.scheduleOfflineWatchdog(context)
                     val enforcer = KistGuardPolicyEnforcer(context)
+                    val coordinator = PolicySyncCoordinator(context, store = store, enforcer = enforcer)
                     val cached = state.cachedPolicy
                     if (cached != null) {
                         enforcer.enforcePolicy(
@@ -35,7 +37,8 @@ class BootCompletedReceiver : BroadcastReceiver() {
                             launchLockIfNeeded = cached.policyStatus == PolicyStatus.LOCKED
                         )
                     }
-                    PolicySyncCoordinator(context).syncNow(launchLockIfNeeded = true)
+                    coordinator.enforceOfflineDueDateIfNeeded(launchLockIfNeeded = true)
+                    coordinator.syncNow(launchLockIfNeeded = true)
                 }
             } finally {
                 pendingResult.finish()

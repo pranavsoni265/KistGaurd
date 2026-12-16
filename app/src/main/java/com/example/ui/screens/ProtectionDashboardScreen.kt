@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
@@ -28,7 +29,9 @@ import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PhonelinkLock
 import androidx.compose.material.icons.filled.Refresh
@@ -36,6 +39,7 @@ import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.UsbOff
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material.icons.outlined.Storefront
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -47,10 +51,15 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,6 +70,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.DevicePolicy
 import com.example.data.PolicyStatus
@@ -88,7 +98,10 @@ fun ProtectionDashboardScreen(
     onSyncNow: () -> Unit,
     onOpenLockScreen: () -> Unit,
     onReleaseNoc: () -> Unit,
-    onCopyMessage: (String) -> Unit
+    onCopyMessage: (String) -> Unit,
+    onOfflineUnlockWithPin: (String, (String?) -> Unit) -> Unit,
+    onOfflineLockWithPin: (String, (String?) -> Unit) -> Unit,
+    onRunOfflineCheck: () -> Unit
 ) {
     val context = LocalContext.current
     val policy = uiState.policy
@@ -166,6 +179,16 @@ fun ProtectionDashboardScreen(
                     policy = policy,
                     isDeviceOwner = isDeviceOwner
                 )
+
+                // Offline Lock & Unlock Protection Card
+                if (policy.policyStatus != PolicyStatus.RELEASED) {
+                    OfflineProtectionCard(
+                        policy = policy,
+                        onOfflineUnlockWithPin = onOfflineUnlockWithPin,
+                        onOfflineLockWithPin = onOfflineLockWithPin,
+                        onRunOfflineCheck = onRunOfflineCheck
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -627,6 +650,152 @@ private fun RetailerEmiCard(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Call Shop")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OfflineProtectionCard(
+    policy: DevicePolicy,
+    onOfflineUnlockWithPin: (String, (String?) -> Unit) -> Unit,
+    onOfflineLockWithPin: (String, (String?) -> Unit) -> Unit,
+    onRunOfflineCheck: () -> Unit
+) {
+    var expanded by remember { mutableStateOf(policy.policyStatus == PolicyStatus.LOCKED) }
+    var pinInput by remember { mutableStateOf("") }
+    var pinError by remember { mutableStateOf<String?>(null) }
+    val isLocked = policy.policyStatus == PolicyStatus.LOCKED
+
+    Card(
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(22.dp))
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.WifiOff,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Column {
+                        Text(
+                            text = "Offline Lock & Unlock Guard",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = "Auto-locks offline after ${policy.nextDueDate.ifBlank { "due date" }} if EMI is unpaid.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                TextButton(
+                    onClick = onRunOfflineCheck,
+                    modifier = Modifier.testTag("dashboard_offline_check_button")
+                ) {
+                    Text("Check")
+                }
+            }
+
+            OutlinedButton(
+                onClick = { expanded = !expanded },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("dashboard_offline_pin_toggle")
+            ) {
+                Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    if (isLocked) "Enter Retailer Offline Unlock PIN"
+                    else "Have Retailer Offline Lock PIN?"
+                )
+            }
+
+            AnimatedVisibility(visible = expanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = pinInput,
+                        onValueChange = {
+                            pinInput = it.filter(Char::isDigit).take(8)
+                            pinError = null
+                        },
+                        label = {
+                            Text(
+                                if (isLocked) "8-Digit Offline Unlock PIN"
+                                else "8-Digit Offline Lock PIN"
+                            )
+                        },
+                        placeholder = { Text("8 digits") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMonoFamily),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("dashboard_offline_pin_input")
+                    )
+
+                    pinError?.let { err ->
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+
+                    Button(
+                        onClick = {
+                            if (isLocked) {
+                                onOfflineUnlockWithPin(pinInput) { err ->
+                                    if (err == null) {
+                                        pinInput = ""
+                                        expanded = false
+                                    }
+                                    pinError = err
+                                }
+                            } else {
+                                onOfflineLockWithPin(pinInput) { err ->
+                                    if (err == null) {
+                                        pinInput = ""
+                                    }
+                                    pinError = err
+                                }
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isLocked) Emerald600 else Crimson600
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("dashboard_offline_pin_submit")
+                    ) {
+                        Icon(
+                            imageVector = if (isLocked) Icons.Filled.LockOpen else Icons.Filled.Lock,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(if (isLocked) "Unlock Offline Now" else "Apply Offline Lock PIN")
                     }
                 }
             }

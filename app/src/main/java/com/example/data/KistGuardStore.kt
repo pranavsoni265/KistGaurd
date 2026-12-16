@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -31,6 +32,8 @@ class KistGuardStore(context: Context) {
         val LAST_SYNC_ERROR = stringPreferencesKey("last_sync_error")
         val LAST_RAW_JSON = stringPreferencesKey("last_raw_json")
         val AUDIT_LOG_JSON = stringPreferencesKey("audit_log_json")
+        val OFFLINE_UNLOCKED_VERSION = intPreferencesKey("offline_unlocked_version")
+        val USED_OFFLINE_CODES_JSON = stringPreferencesKey("used_offline_codes_json")
     }
 
     val stateFlow: Flow<StoredDpcState> = dataStore.data.map { prefs ->
@@ -44,13 +47,16 @@ class KistGuardStore(context: Context) {
         )
         val cachedPolicy = prefs[Keys.CACHED_POLICY_JSON]?.let { DevicePolicy.fromJsonString(it) }
         val auditEntries = parseAuditLog(prefs[Keys.AUDIT_LOG_JSON].orEmpty())
+        val usedCodes = parseStringArray(prefs[Keys.USED_OFFLINE_CODES_JSON].orEmpty())
         StoredDpcState(
             config = config,
             cachedPolicy = cachedPolicy,
             lastSyncMillis = prefs[Keys.LAST_SYNC_MILLIS] ?: 0L,
             lastSyncError = prefs[Keys.LAST_SYNC_ERROR]?.ifBlank { null },
             lastRawJson = prefs[Keys.LAST_RAW_JSON].orEmpty(),
-            auditEntries = auditEntries
+            auditEntries = auditEntries,
+            offlineUnlockedVersion = prefs[Keys.OFFLINE_UNLOCKED_VERSION] ?: 0,
+            usedOfflineCodes = usedCodes
         )
     }
 
@@ -152,6 +158,94 @@ class KistGuardStore(context: Context) {
         }
     }
 
+    suspend fun applyOfflineUnlock(
+        enteredCodeDigits: String,
+        nextDueDateAfterUnlock: String
+    ): DevicePolicy? {
+        var updatedPolicy: DevicePolicy? = null
+        val now = System.currentTimeMillis()
+        dataStore.edit { prefs ->
+            val current = prefs[Keys.CACHED_POLICY_JSON]?.let { DevicePolicy.fromJsonString(it) } ?: return@edit
+            val unlocked = current.copy(
+                policyStatus = PolicyStatus.ACTIVE,
+                nextDueDate = nextDueDateAfterUnlock,
+                lockTitle = "Device Active (Offline Unlock)",
+                lockMessage = "Unlocked offline via Retailer PIN. Next due date $nextDueDateAfterUnlock."
+            )
+            updatedPolicy = unlocked
+            prefs[Keys.CACHED_POLICY_JSON] = unlocked.toJsonString()
+            prefs[Keys.OFFLINE_UNLOCKED_VERSION] = current.commandVersion
+            prefs[Keys.LAST_SYNC_ERROR] = ""
+
+            val used = parseStringArray(prefs[Keys.USED_OFFLINE_CODES_JSON].orEmpty()).toMutableList()
+            if (enteredCodeDigits.isNotBlank() && !used.contains(enteredCodeDigits)) {
+                used.add(0, enteredCodeDigits)
+            }
+            prefs[Keys.USED_OFFLINE_CODES_JSON] = JSONArray(used.take(20)).toString()
+
+            val existing = parseAuditLog(prefs[Keys.AUDIT_LOG_JSON].orEmpty()).toMutableList()
+            existing.add(
+                0,
+                SyncAuditEntry(
+                    timestampMillis = now,
+                    eventType = "OFFLINE_UNLOCKED",
+                    summary = "Unlocked offline via Retailer 8-digit PIN (next due $nextDueDateAfterUnlock).",
+                    commandVersion = current.commandVersion,
+                    policyStatus = PolicyStatus.ACTIVE.rawValue
+                )
+            )
+            prefs[Keys.AUDIT_LOG_JSON] = serializeAuditLog(existing.take(40))
+        }
+        return updatedPolicy
+    }
+
+    suspend fun applyOfflineLock(
+        reasonTitle: String,
+        reasonMessage: String,
+        eventType: String = "OFFLINE_AUTO_LOCKED",
+        consumedCodeDigits: String = ""
+    ): DevicePolicy? {
+        var updatedPolicy: DevicePolicy? = null
+        val now = System.currentTimeMillis()
+        dataStore.edit { prefs ->
+            val current = prefs[Keys.CACHED_POLICY_JSON]?.let { DevicePolicy.fromJsonString(it) } ?: return@edit
+            val locked = current.copy(
+                policyStatus = PolicyStatus.LOCKED,
+                lockTitle = reasonTitle,
+                lockMessage = reasonMessage
+            )
+            updatedPolicy = locked
+            prefs[Keys.CACHED_POLICY_JSON] = locked.toJsonString()
+            if (consumedCodeDigits.isNotBlank()) {
+                val used = parseStringArray(prefs[Keys.USED_OFFLINE_CODES_JSON].orEmpty()).toMutableList()
+                if (!used.contains(consumedCodeDigits)) {
+                    used.add(0, consumedCodeDigits)
+                }
+                prefs[Keys.USED_OFFLINE_CODES_JSON] = JSONArray(used.take(20)).toString()
+            }
+
+            val existing = parseAuditLog(prefs[Keys.AUDIT_LOG_JSON].orEmpty()).toMutableList()
+            existing.add(
+                0,
+                SyncAuditEntry(
+                    timestampMillis = now,
+                    eventType = eventType,
+                    summary = reasonMessage,
+                    commandVersion = current.commandVersion,
+                    policyStatus = PolicyStatus.LOCKED.rawValue
+                )
+            )
+            prefs[Keys.AUDIT_LOG_JSON] = serializeAuditLog(existing.take(40))
+        }
+        return updatedPolicy
+    }
+
+    suspend fun clearOfflineUnlockGuard() {
+        dataStore.edit { prefs ->
+            prefs[Keys.OFFLINE_UNLOCKED_VERSION] = 0
+        }
+    }
+
     suspend fun clearEnrollment() {
         dataStore.edit { prefs ->
             prefs[Keys.POLICY_TOKEN] = ""
@@ -160,7 +254,22 @@ class KistGuardStore(context: Context) {
             prefs[Keys.LAST_SYNC_MILLIS] = 0L
             prefs[Keys.LAST_SYNC_ERROR] = ""
             prefs[Keys.LAST_RAW_JSON] = ""
+            prefs[Keys.OFFLINE_UNLOCKED_VERSION] = 0
+            prefs[Keys.USED_OFFLINE_CODES_JSON] = ""
         }
+    }
+
+    private fun parseStringArray(json: String): List<String> {
+        if (json.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(json)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val v = arr.optString(i).trim()
+                    if (v.isNotEmpty()) add(v)
+                }
+            }
+        }.getOrDefault(emptyList())
     }
 
     private fun parseAuditLog(json: String): List<SyncAuditEntry> {

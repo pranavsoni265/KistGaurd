@@ -30,12 +30,15 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Storefront
@@ -47,6 +50,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -57,6 +62,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -153,6 +159,8 @@ private fun LockScreenContent(
 
     var policy by remember { mutableStateOf<DevicePolicy?>(initialPreviewPolicy) }
     var isChecking by remember { mutableStateOf(false) }
+    var showOfflinePinBox by remember { mutableStateOf(false) }
+    var offlinePinInput by remember { mutableStateOf("") }
     var statusNotice by remember { mutableStateOf<String?>(null) }
 
     // Block back button whenever locked (in preview mode, user can tap Exit Preview Lock)
@@ -537,6 +545,114 @@ private fun LockScreenContent(
                     text = if (isChecking) "Checking Payment Status..." else "Check Payment & Unlock",
                     style = MaterialTheme.typography.labelLarge
                 )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            OutlinedButton(
+                onClick = { showOfflinePinBox = !showOfflinePinBox },
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = Slate300),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("lock_offline_unlock_toggle")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Key,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (showOfflinePinBox) "Hide Offline Unlock PIN" else "Unlock Offline with PIN",
+                    style = MaterialTheme.typography.labelLarge
+                )
+            }
+
+            AnimatedVisibility(visible = showOfflinePinBox) {
+                Surface(
+                    color = Navy900,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp)
+                        .border(1.dp, Navy800, RoundedCornerShape(16.dp))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Offline Unlock PIN (No Internet Needed)",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color.White
+                        )
+                        Text(
+                            text = "Ask your retailer for today's 8-digit Offline Unlock PIN for Key ${activePolicy.activationKey.ifBlank { "—" }}.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Slate300
+                        )
+                        OutlinedTextField(
+                            value = offlinePinInput,
+                            onValueChange = { raw ->
+                                val digits = raw.filter(Char::isDigit).take(8)
+                                offlinePinInput = digits
+                            },
+                            label = { Text("8-Digit Offline PIN") },
+                            placeholder = { Text("12345678") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.titleMedium.copy(
+                                fontFamily = JetBrainsMonoFamily,
+                                color = Color.White
+                            ),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = Emerald400,
+                                unfocusedBorderColor = Navy800,
+                                focusedLabelColor = Emerald400,
+                                unfocusedLabelColor = Slate300,
+                                cursorColor = Emerald400
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("lock_offline_pin_input")
+                        )
+                        Button(
+                            onClick = {
+                                if (isPreviewMode) {
+                                    statusNotice = "Preview mode: tap Exit Preview Lock below to return."
+                                    return@Button
+                                }
+                                scope.launch {
+                                    val res = coordinator.unlockWithOfflineCode(offlinePinInput)
+                                    res.onSuccess {
+                                        onUnlockedOrExit()
+                                    }.onFailure { err ->
+                                        statusNotice = err.localizedMessage ?: "Invalid Offline Unlock PIN."
+                                    }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Emerald400,
+                                contentColor = Navy950
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("lock_offline_pin_submit")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.LockOpen,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Verify PIN & Unlock Offline", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
             }
 
             AnimatedVisibility(visible = statusNotice != null) {

@@ -69,12 +69,13 @@ class KistGuardViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }
 
-        // Foreground live policy polling loop (every 15 seconds while enrolled)
+        // Foreground live policy & offline due-date watchdog loop (every 15 seconds while enrolled)
         viewModelScope.launch {
             while (isActive) {
                 delay(KistGuardDefaults.POLL_INTERVAL_MS)
                 val current = _uiState.value
                 if (current.isEnrolled && !current.isSyncing && !current.isEnrolling) {
+                    coordinator.enforceOfflineDueDateIfNeeded(launchLockIfNeeded = true)
                     syncNow(launchLockIfNeeded = true, silent = true)
                 }
             }
@@ -173,6 +174,56 @@ class KistGuardViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun unlockOfflineWithPin(pin: String, onResult: (String?) -> Unit = {}) {
+        viewModelScope.launch {
+            val res = coordinator.unlockWithOfflineCode(pin)
+            res.onSuccess { unlocked ->
+                _uiState.update {
+                    it.copy(
+                        feedbackBanner = "Unlocked offline! Next EMI due ${unlocked.nextDueDate}.",
+                        systemStatus = enforcer.getSystemStatus()
+                    )
+                }
+                onResult(null)
+            }.onFailure { err ->
+                onResult(err.localizedMessage ?: "Invalid Offline Unlock PIN.")
+            }
+        }
+    }
+
+    fun lockOfflineWithPin(pin: String, onResult: (String?) -> Unit = {}) {
+        viewModelScope.launch {
+            val res = coordinator.lockWithOfflineCode(pin)
+            res.onSuccess {
+                _uiState.update {
+                    it.copy(
+                        feedbackBanner = "Device locked offline via Retailer PIN.",
+                        systemStatus = enforcer.getSystemStatus()
+                    )
+                }
+                onResult(null)
+            }.onFailure { err ->
+                onResult(err.localizedMessage ?: "Invalid Offline Lock PIN.")
+            }
+        }
+    }
+
+    fun runOfflineDueDateCheck() {
+        viewModelScope.launch {
+            val triggered = coordinator.enforceOfflineDueDateIfNeeded(launchLockIfNeeded = true)
+            _uiState.update {
+                it.copy(
+                    feedbackBanner = if (triggered) {
+                        "EMI due date passed — Offline Auto-Lock triggered."
+                    } else {
+                        "Offline watchdog checked: EMI not past due date."
+                    },
+                    systemStatus = enforcer.getSystemStatus()
+                )
+            }
+        }
+    }
+
     fun releaseNocAndUnlink() {
         viewModelScope.launch {
             val policy = _uiState.value.policy
@@ -188,6 +239,7 @@ class KistGuardViewModel(application: Application) : AndroidViewModel(applicatio
 
             val releaseResult = enforcer.releaseDeviceOwnerNoc()
             PolicySyncJobService.cancelSync(getApplication())
+            com.example.dpc.OfflineLockCheckJobService.cancelOfflineWatchdog(getApplication())
             store.appendAuditEntry(
                 eventType = "NOC_UNLINKED",
                 summary = releaseResult.getOrElse { it.localizedMessage ?: "Unlinked device." },
