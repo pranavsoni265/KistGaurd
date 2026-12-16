@@ -96,7 +96,7 @@ class KistGuardNotificationHelper(private val context: Context) {
                     builder.addAction(0, "Pay EMI via UPI", upiPendingIntent)
                 }
 
-                runCatching { manager.notify(NOTIFY_REMINDER_ID, builder.build()) }
+                notifySafely(manager, NOTIFY_REMINDER_ID, builder.build())
             }
 
             PolicyStatus.LOCKED -> {
@@ -127,7 +127,7 @@ class KistGuardNotificationHelper(private val context: Context) {
                     builder.addAction(0, "Pay EMI & Unlock", upiPendingIntent)
                 }
 
-                runCatching { manager.notify(NOTIFY_REMINDER_ID, builder.build()) }
+                notifySafely(manager, NOTIFY_REMINDER_ID, builder.build())
             }
 
             PolicyStatus.ACTIVE -> {
@@ -146,7 +146,7 @@ class KistGuardNotificationHelper(private val context: Context) {
                         .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                         .setContentIntent(openIntent)
                         .setAutoCancel(true)
-                    runCatching { manager.notify(NOTIFY_UNLOCK_ID, builder.build()) }
+                    notifySafely(manager, NOTIFY_UNLOCK_ID, builder.build())
                 }
             }
 
@@ -165,8 +165,27 @@ class KistGuardNotificationHelper(private val context: Context) {
                     .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                     .setContentIntent(openIntent)
                     .setAutoCancel(true)
-                runCatching { manager.notify(NOTIFY_UNLOCK_ID, builder.build()) }
+                notifySafely(manager, NOTIFY_UNLOCK_ID, builder.build())
             }
+        }
+    }
+
+    private fun notifySafely(
+        manager: NotificationManagerCompat,
+        id: Int,
+        notification: android.app.Notification
+    ) {
+        try {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(
+                    appContext,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+            ) {
+                manager.notify(id, notification)
+            }
+        } catch (_: SecurityException) {
+            // Permission revoked concurrently at runtime.
         }
     }
 
