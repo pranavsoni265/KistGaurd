@@ -141,7 +141,7 @@ fun RetailerDevicesScreen(
     onDeleteReleased: (String) -> Unit,
     onCopyMessage: (String) -> Unit,
     onSyncCloudNow: () -> Unit,
-    onRefreshVerification: () -> Unit,
+    onGoogleSignIn: () -> Unit,
     onOpenCloudSettings: () -> Unit
 ) {
     val context = LocalContext.current
@@ -182,7 +182,7 @@ fun RetailerDevicesScreen(
                 CloudSyncStatusBanner(
                     uiState = uiState,
                     onSyncCloudNow = onSyncCloudNow,
-                    onRefreshVerification = onRefreshVerification,
+                    onGoogleSignIn = onGoogleSignIn,
                     onOpenCloudSettings = onOpenCloudSettings
                 )
             }
@@ -384,34 +384,22 @@ fun RetailerDevicesScreen(
 private fun CloudSyncStatusBanner(
     uiState: RetailerUiState,
     onSyncCloudNow: () -> Unit,
-    onRefreshVerification: () -> Unit,
+    onGoogleSignIn: () -> Unit,
     onOpenCloudSettings: () -> Unit
 ) {
     val containerColor: Color
     val borderColor: Color
     val accentColor: Color
-    val icon = when {
-        uiState.isCloudSyncActive -> Icons.Filled.CloudDone
-        uiState.hasUnverifiedEmail -> Icons.Filled.MarkEmailRead
-        else -> Icons.Filled.CloudOff
-    }
+    val icon = if (uiState.isCloudSyncActive) Icons.Filled.CloudDone else Icons.Filled.CloudOff
 
-    when {
-        uiState.isCloudSyncActive -> {
-            containerColor = Emerald600.copy(alpha = 0.10f)
-            borderColor = Emerald600.copy(alpha = 0.35f)
-            accentColor = Emerald600
-        }
-        uiState.hasUnverifiedEmail -> {
-            containerColor = Amber600.copy(alpha = 0.12f)
-            borderColor = Amber600.copy(alpha = 0.40f)
-            accentColor = Amber600
-        }
-        else -> {
-            containerColor = Indigo600.copy(alpha = 0.10f)
-            borderColor = Indigo600.copy(alpha = 0.35f)
-            accentColor = Indigo600
-        }
+    if (uiState.isCloudSyncActive) {
+        containerColor = Emerald600.copy(alpha = 0.10f)
+        borderColor = Emerald600.copy(alpha = 0.35f)
+        accentColor = Emerald600
+    } else {
+        containerColor = Indigo600.copy(alpha = 0.10f)
+        borderColor = Indigo600.copy(alpha = 0.35f)
+        accentColor = Indigo600
     }
 
     Surface(
@@ -443,19 +431,19 @@ private fun CloudSyncStatusBanner(
                     )
                     Column {
                         Text(
-                            text = when {
-                                uiState.isCloudSyncActive -> "Cloud Sync Active"
-                                uiState.hasUnverifiedEmail -> "Verify Email to Sync"
-                                else -> "Offline Mode (No Cloud Sync)"
+                            text = if (uiState.isCloudSyncActive) {
+                                "Cloud Sync Active"
+                            } else {
+                                "Connect Google Cloud Sync"
                             },
                             style = MaterialTheme.typography.labelLarge,
                             color = accentColor
                         )
                         Text(
-                            text = when {
-                                uiState.isCloudSyncActive -> "${uiState.cloudSession.email} · Live across phones"
-                                uiState.hasUnverifiedEmail -> "Check inbox for ${uiState.cloudSession.email}"
-                                else -> "Sign in at Shop & QR to control real customer phones"
+                            text = if (uiState.isCloudSyncActive) {
+                                "${uiState.cloudAccount.email.ifBlank { uiState.cloudAccount.displayName }} · Live across phones"
+                            } else {
+                                "1-tap Google Sign-In to control real customer phones"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -469,50 +457,38 @@ private fun CloudSyncStatusBanner(
                         strokeWidth = 2.5.dp,
                         color = accentColor
                     )
+                } else if (uiState.isCloudSyncActive) {
+                    OutlinedButton(
+                        onClick = onSyncCloudNow,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .height(40.dp)
+                            .testTag("cloud_banner_sync_button")
+                    ) {
+                        Icon(Icons.Filled.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Sync", style = MaterialTheme.typography.labelMedium)
+                    }
                 } else {
-                    when {
-                        uiState.isCloudSyncActive -> {
-                            OutlinedButton(
-                                onClick = onSyncCloudNow,
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                modifier = Modifier
-                                    .height(36.dp)
-                                    .testTag("cloud_banner_sync_button")
-                            ) {
-                                Icon(Icons.Filled.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Sync", style = MaterialTheme.typography.labelMedium)
-                            }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Button(
+                            onClick = onGoogleSignIn,
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .height(40.dp)
+                                .testTag("cloud_banner_google_signin_button")
+                        ) {
+                            Icon(Icons.Filled.CloudSync, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Google Sign-In", style = MaterialTheme.typography.labelMedium)
                         }
-
-                        uiState.hasUnverifiedEmail -> {
-                            Button(
-                                onClick = onRefreshVerification,
-                                colors = ButtonDefaults.buttonColors(containerColor = Amber600),
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                modifier = Modifier
-                                    .height(36.dp)
-                                    .testTag("cloud_banner_refresh_button")
-                            ) {
-                                Text("Refresh", style = MaterialTheme.typography.labelMedium)
-                            }
-                        }
-
-                        else -> {
-                            Button(
-                                onClick = onOpenCloudSettings,
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                modifier = Modifier
-                                    .height(36.dp)
-                                    .testTag("cloud_banner_connect_button")
-                            ) {
-                                Icon(Icons.Filled.CloudSync, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Connect", style = MaterialTheme.typography.labelMedium)
-                            }
+                        TextButton(
+                            onClick = onOpenCloudSettings,
+                            modifier = Modifier.height(40.dp)
+                        ) {
+                            Text("Setup", style = MaterialTheme.typography.labelMedium)
                         }
                     }
                 }

@@ -1,0 +1,452 @@
+{
+  "entities": {
+    "RetailerProfile": {
+      "title": "RetailerProfile",
+      "description": "Retailer shop profile and default DPC provisioning settings.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Authenticated Google Firebase UID of the retailer."
+        },
+        "shopName": {
+          "type": "string",
+          "description": "Display name of the mobile retail shop."
+        },
+        "ownerName": {
+          "type": "string",
+          "description": "Name of the shop owner or operator."
+        },
+        "supportPhone": {
+          "type": "string",
+          "description": "Customer support phone number shown on locked handsets."
+        },
+        "upiId": {
+          "type": "string",
+          "description": "UPI VPA displayed for overdue EMI payments."
+        },
+        "dpcPackageName": {
+          "type": "string",
+          "description": "Android DPC package identifier."
+        },
+        "dpcApkUrl": {
+          "type": "string",
+          "description": "HTTPS download URL for the signed DPC APK."
+        },
+        "dpcChecksumSha256": {
+          "type": "string",
+          "description": "URL-safe base64 SHA-256 signing checksum of the DPC APK."
+        },
+        "defaultLockMessage": {
+          "type": "string",
+          "description": "Default lock screen notice for overdue EMI devices."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "uid",
+        "shopName",
+        "ownerName",
+        "supportPhone",
+        "upiId",
+        "dpcPackageName",
+        "dpcApkUrl",
+        "dpcChecksumSha256",
+        "defaultLockMessage",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FinancedDevice": {
+      "title": "FinancedDevice",
+      "description": "EMI-financed customer handset record managed by a retailer.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique device document identifier."
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Retailer Firebase UID who owns this financed device."
+        },
+        "activationKey": {
+          "type": "string",
+          "description": "Human-readable activation key (e.g. KG-ABCD-1234)."
+        },
+        "policyToken": {
+          "type": "string",
+          "description": "High-entropy 32-char token linking to the zero-PII devicePolicy document."
+        },
+        "customerName": {
+          "type": "string",
+          "description": "Customer full name."
+        },
+        "customerPhone": {
+          "type": "string",
+          "description": "Customer phone number."
+        },
+        "deviceBrand": {
+          "type": "string",
+          "description": "Handset manufacturer brand."
+        },
+        "deviceModel": {
+          "type": "string",
+          "description": "Handset model name."
+        },
+        "imei1": {
+          "type": "string",
+          "description": "Primary 15-digit IMEI."
+        },
+        "imei2": {
+          "type": "string",
+          "description": "Optional secondary 15-digit IMEI or empty string."
+        },
+        "totalPrice": {
+          "type": "number",
+          "description": "Total handset price."
+        },
+        "downPayment": {
+          "type": "number",
+          "description": "Initial down payment collected."
+        },
+        "loanAmount": {
+          "type": "number",
+          "description": "Financed loan principal."
+        },
+        "tenureMonths": {
+          "type": "integer",
+          "description": "Total EMI installment count."
+        },
+        "monthlyEmi": {
+          "type": "number",
+          "description": "Monthly EMI installment amount."
+        },
+        "paidInstallments": {
+          "type": "integer",
+          "description": "Number of paid installments."
+        },
+        "remainingAmount": {
+          "type": "number",
+          "description": "Remaining financed balance."
+        },
+        "nextDueDate": {
+          "type": "string",
+          "description": "Next EMI due date in YYYY-MM-DD format."
+        },
+        "policyStatus": {
+          "type": "string",
+          "enum": ["active", "warning", "locked", "released"],
+          "description": "Current lock enforcement status."
+        },
+        "enrollmentStatus": {
+          "type": "string",
+          "enum": ["pending", "enrolled", "released"],
+          "description": "DPC enrollment lifecycle status."
+        },
+        "lockMessage": {
+          "type": "string",
+          "description": "Message shown on customer device when reminded or locked."
+        },
+        "disableFactoryReset": {
+          "type": "boolean",
+          "description": "Blocks factory reset via DevicePolicyManager."
+        },
+        "disableSafeBoot": {
+          "type": "boolean",
+          "description": "Blocks safe mode boot via DevicePolicyManager."
+        },
+        "disableUsbTransfer": {
+          "type": "boolean",
+          "description": "Blocks USB file transfer via DevicePolicyManager."
+        },
+        "disableUninstall": {
+          "type": "boolean",
+          "description": "Blocks uninstalling the KistGuard DPC package."
+        },
+        "commandVersion": {
+          "type": "integer",
+          "description": "Monotonically increasing policy revision counter."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "activationKey",
+        "policyToken",
+        "customerName",
+        "customerPhone",
+        "deviceBrand",
+        "deviceModel",
+        "imei1",
+        "imei2",
+        "totalPrice",
+        "downPayment",
+        "loanAmount",
+        "tenureMonths",
+        "monthlyEmi",
+        "paidInstallments",
+        "remainingAmount",
+        "nextDueDate",
+        "policyStatus",
+        "enrollmentStatus",
+        "lockMessage",
+        "disableFactoryReset",
+        "disableSafeBoot",
+        "disableUsbTransfer",
+        "disableUninstall",
+        "commandVersion",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "EmiPayment": {
+      "title": "EmiPayment",
+      "description": "Recorded EMI installment payment for a financed handset.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Retailer Firebase UID."
+        },
+        "deviceId": {
+          "type": "string",
+          "description": "Parent device document ID."
+        },
+        "installmentNumber": {
+          "type": "integer",
+          "description": "1-based EMI installment number."
+        },
+        "amount": {
+          "type": "number",
+          "description": "Payment amount collected."
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["UPI", "Cash", "Bank Transfer", "Card"],
+          "description": "Payment channel used."
+        },
+        "referenceNo": {
+          "type": "string",
+          "description": "Optional UTR or receipt number."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Optional payment notes."
+        },
+        "paidAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "ownerId",
+        "deviceId",
+        "installmentNumber",
+        "amount",
+        "paymentMethod",
+        "referenceNo",
+        "notes",
+        "paidAt"
+      ]
+    },
+    "DeviceCommand": {
+      "title": "DeviceCommand",
+      "description": "Immutable remote DPC command log entry.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Retailer Firebase UID."
+        },
+        "deviceId": {
+          "type": "string",
+          "description": "Parent device document ID."
+        },
+        "commandType": {
+          "type": "string",
+          "enum": [
+            "ENROLL_KEY_CREATED",
+            "DEVICE_ENROLLED",
+            "LOCK_DEVICE",
+            "UNLOCK_DEVICE",
+            "SEND_REMINDER",
+            "UPDATE_RESTRICTIONS",
+            "RELEASE_NOC"
+          ],
+          "description": "Remote DPC command type."
+        },
+        "message": {
+          "type": "string",
+          "description": "Human-readable command message."
+        },
+        "issuedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "ownerId",
+        "deviceId",
+        "commandType",
+        "message",
+        "issuedAt"
+      ]
+    },
+    "DevicePolicy": {
+      "title": "DevicePolicy",
+      "description": "Zero-PII policy document polled by the enrolled customer DPC device using policyToken.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Retailer Firebase UID."
+        },
+        "deviceId": {
+          "type": "string",
+          "description": "Linked financed device ID."
+        },
+        "activationKey": {
+          "type": "string",
+          "description": "Activation key for offline PIN verification."
+        },
+        "policyStatus": {
+          "type": "string",
+          "enum": ["active", "warning", "locked", "released"],
+          "description": "Current lock enforcement status."
+        },
+        "lockTitle": {
+          "type": "string",
+          "description": "Title shown on customer lock screen."
+        },
+        "lockMessage": {
+          "type": "string",
+          "description": "Message shown on customer lock screen."
+        },
+        "shopName": {
+          "type": "string",
+          "description": "Retailer shop display name."
+        },
+        "supportPhone": {
+          "type": "string",
+          "description": "Retailer support contact number."
+        },
+        "upiId": {
+          "type": "string",
+          "description": "Retailer UPI VPA."
+        },
+        "overdueAmount": {
+          "type": "number",
+          "description": "Due or overdue EMI amount."
+        },
+        "nextDueDate": {
+          "type": "string",
+          "description": "Next EMI due date in YYYY-MM-DD format."
+        },
+        "disableFactoryReset": {
+          "type": "boolean",
+          "description": "Device Owner factory reset restriction."
+        },
+        "disableSafeBoot": {
+          "type": "boolean",
+          "description": "Device Owner safe boot restriction."
+        },
+        "disableUsbTransfer": {
+          "type": "boolean",
+          "description": "Device Owner USB file transfer restriction."
+        },
+        "disableUninstall": {
+          "type": "boolean",
+          "description": "Device Owner uninstall protection."
+        },
+        "commandVersion": {
+          "type": "integer",
+          "description": "Monotonically increasing policy revision counter."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "ownerId",
+        "deviceId",
+        "activationKey",
+        "policyStatus",
+        "lockTitle",
+        "lockMessage",
+        "shopName",
+        "supportPhone",
+        "upiId",
+        "overdueAmount",
+        "nextDueDate",
+        "disableFactoryReset",
+        "disableSafeBoot",
+        "disableUsbTransfer",
+        "disableUninstall",
+        "commandVersion",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/retailers/{retailerId}": {
+      "schema": {
+        "$ref": "#/entities/RetailerProfile"
+      },
+      "description": "Retailer shop profile and DPC defaults, strictly scoped to request.auth.uid."
+    },
+    "/devices/{deviceId}": {
+      "schema": {
+        "$ref": "#/entities/FinancedDevice"
+      },
+      "description": "Financed customer devices owned by a retailer."
+    },
+    "/devices/{deviceId}/payments/{paymentId}": {
+      "schema": {
+        "$ref": "#/entities/EmiPayment"
+      },
+      "description": "Immutable EMI payment history for a financed device."
+    },
+    "/devices/{deviceId}/commands/{commandId}": {
+      "schema": {
+        "$ref": "#/entities/DeviceCommand"
+      },
+      "description": "Immutable audit trail of remote DPC commands issued for a device."
+    },
+    "/devicePolicies/{policyToken}": {
+      "schema": {
+        "$ref": "#/entities/DevicePolicy"
+      },
+      "description": "Zero-PII policy documents readable individually by knowledge of the 32-char policyToken and writable only by the owning retailer."
+    }
+  }
+}

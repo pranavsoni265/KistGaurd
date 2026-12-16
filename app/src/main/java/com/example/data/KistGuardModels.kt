@@ -4,7 +4,7 @@ import org.json.JSONObject
 
 object KistGuardDefaults {
     const val DEFAULT_FIREBASE_PROJECT_ID = "silicon-fx-6pz3c"
-    const val DEFAULT_FIRESTORE_DATABASE_ID = "ai-studio-106a5382-7684-4b28-bf7a-cf568232fda7"
+    const val DEFAULT_FIRESTORE_DATABASE_ID = "ai-studio-android-kistguar-f8e1e1ea-6692-4642-99a3-6fd31634d21e"
     const val POLL_INTERVAL_MS = 15_000L
     const val BACKGROUND_JOB_INTERVAL_MS = 15L * 60L * 1000L
 }

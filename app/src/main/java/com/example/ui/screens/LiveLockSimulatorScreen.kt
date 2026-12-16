@@ -566,13 +566,9 @@ fun RetailerShopSettingsScreen(
     onSaveProfile: (RetailerProfile) -> Unit,
     onSwitchToCustomerDpc: () -> Unit,
     onCopyMessage: (String) -> Unit,
-    onSignInCloud: (apiKey: String, email: String, password: String) -> Unit,
-    onSignUpCloud: (apiKey: String, email: String, password: String) -> Unit,
-    onResendVerification: () -> Unit,
-    onRefreshCloudVerification: () -> Unit,
+    onGoogleSignIn: () -> Unit,
     onSyncCloudNow: () -> Unit,
-    onSignOutCloud: () -> Unit,
-    onClearCloudError: () -> Unit
+    onSignOutCloud: () -> Unit
 ) {
     val profile = uiState.profile
     var shopName by remember(profile.shopName) { mutableStateOf(profile.shopName) }
@@ -603,13 +599,9 @@ fun RetailerShopSettingsScreen(
         ) {
             FirebaseCloudAccountCard(
                 uiState = uiState,
-                onSignInCloud = onSignInCloud,
-                onSignUpCloud = onSignUpCloud,
-                onResendVerification = onResendVerification,
-                onRefreshCloudVerification = onRefreshCloudVerification,
+                onGoogleSignIn = onGoogleSignIn,
                 onSyncCloudNow = onSyncCloudNow,
-                onSignOutCloud = onSignOutCloud,
-                onClearCloudError = onClearCloudError
+                onSignOutCloud = onSignOutCloud
             )
 
             Card(
@@ -783,24 +775,15 @@ fun RetailerShopSettingsScreen(
 @Composable
 private fun FirebaseCloudAccountCard(
     uiState: RetailerUiState,
-    onSignInCloud: (apiKey: String, email: String, password: String) -> Unit,
-    onSignUpCloud: (apiKey: String, email: String, password: String) -> Unit,
-    onResendVerification: () -> Unit,
-    onRefreshCloudVerification: () -> Unit,
+    onGoogleSignIn: () -> Unit,
     onSyncCloudNow: () -> Unit,
-    onSignOutCloud: () -> Unit,
-    onClearCloudError: () -> Unit
+    onSignOutCloud: () -> Unit
 ) {
-    val session = uiState.cloudSession
-    var apiKeyDraft by rememberSaveable(session.webApiKey) { mutableStateOf(session.webApiKey) }
-    var emailDraft by rememberSaveable(session.email) { mutableStateOf(session.email) }
-    var passwordDraft by rememberSaveable { mutableStateOf("") }
-    var showPassword by rememberSaveable { mutableStateOf(false) }
-
-    val borderColor = when {
-        uiState.isCloudSyncActive -> Emerald600.copy(alpha = 0.45f)
-        uiState.hasUnverifiedEmail -> Amber600.copy(alpha = 0.45f)
-        else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+    val account = uiState.cloudAccount
+    val borderColor = if (uiState.isCloudSyncActive) {
+        Emerald600.copy(alpha = 0.45f)
+    } else {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
     }
 
     Card(
@@ -819,32 +802,24 @@ private fun FirebaseCloudAccountCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Icon(
-                    imageVector = when {
-                        uiState.isCloudSyncActive -> Icons.Filled.CloudDone
-                        uiState.hasUnverifiedEmail -> Icons.Filled.MarkEmailRead
-                        else -> Icons.Filled.CloudUpload
-                    },
+                    imageVector = if (uiState.isCloudSyncActive) Icons.Filled.CloudDone else Icons.Filled.CloudUpload,
                     contentDescription = null,
-                    tint = when {
-                        uiState.isCloudSyncActive -> Emerald600
-                        uiState.hasUnverifiedEmail -> Amber600
-                        else -> MaterialTheme.colorScheme.primary
-                    }
+                    tint = if (uiState.isCloudSyncActive) Emerald600 else MaterialTheme.colorScheme.primary
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = when {
-                            uiState.isCloudSyncActive -> "Firebase Cloud Sync Connected"
-                            uiState.hasUnverifiedEmail -> "Email Verification Pending"
-                            else -> "Firebase Cloud Sync (Real Phone Lock)"
+                        text = if (uiState.isCloudSyncActive) {
+                            "Firebase Cloud Sync Connected"
+                        } else {
+                            "Firebase Cloud Sync (Real Phone Lock)"
                         },
                         style = MaterialTheme.typography.titleMedium
                     )
                     Text(
-                        text = when {
-                            uiState.isCloudSyncActive -> "Logged in as ${session.email} · Synced to KistGuard Cloud"
-                            uiState.hasUnverifiedEmail -> "Verification link sent to ${session.email}"
-                            else -> "Sign in once so registered devices & Lock/Unlock sync to Firestore for customer phones."
+                        text = if (uiState.isCloudSyncActive) {
+                            "Signed in as ${account.email.ifBlank { account.displayName }} · Synced to KistGuard Cloud"
+                        } else {
+                            "Sign in with Google once so registered phones & Lock/Unlock sync live to customer devices."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -852,211 +827,65 @@ private fun FirebaseCloudAccountCard(
                 }
             }
 
-            when {
-                uiState.isCloudSyncActive -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+            if (uiState.isCloudSyncActive) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Button(
+                        onClick = onSyncCloudNow,
+                        enabled = !uiState.isCloudBusy,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("cloud_sync_now_button")
                     ) {
-                        Button(
-                            onClick = onSyncCloudNow,
-                            enabled = !uiState.isCloudBusy,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("cloud_sync_now_button")
-                        ) {
-                            if (uiState.isCloudBusy) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.onPrimary
-                                )
-                            } else {
-                                Icon(Icons.Filled.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Sync Now")
-                            }
-                        }
-                        OutlinedButton(
-                            onClick = onSignOutCloud,
-                            enabled = !uiState.isCloudBusy,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("cloud_signout_button")
-                        ) {
-                            Text("Sign Out")
+                        if (uiState.isCloudBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        } else {
+                            Icon(Icons.Filled.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Sync Now")
                         }
                     }
-                }
-
-                uiState.hasUnverifiedEmail -> {
-                    Text(
-                        text = "Firestore requires a verified email. Open the Firebase verification link in your email inbox (check Spam too), then tap I've Verified.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = onRefreshCloudVerification,
-                            enabled = !uiState.isCloudBusy,
-                            colors = ButtonDefaults.buttonColors(containerColor = Amber600),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("cloud_verify_refresh_button")
-                        ) {
-                            if (uiState.isCloudBusy) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                    color = Color.White
-                                )
-                            } else {
-                                Text("I've Verified")
-                            }
-                        }
-                        OutlinedButton(
-                            onClick = onResendVerification,
-                            enabled = !uiState.isCloudBusy,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("cloud_resend_email_button")
-                        ) {
-                            Text("Resend")
-                        }
-                    }
-                    TextButton(
+                    OutlinedButton(
                         onClick = onSignOutCloud,
                         enabled = !uiState.isCloudBusy,
-                        modifier = Modifier.testTag("cloud_signout_button")
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("cloud_signout_button")
                     ) {
-                        Text("Use Different Account")
+                        Text("Sign Out")
                     }
                 }
-
-                else -> {
-                    val hasSavedKey = apiKeyDraft.trim().isNotBlank()
-                    var showApiKeyField by rememberSaveable { mutableStateOf(!hasSavedKey) }
-
-                    if (!showApiKeyField && hasSavedKey) {
-                        Surface(
-                            color = Emerald600.copy(alpha = 0.08f),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .border(1.dp, Emerald600.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Firebase Web API Key saved",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = Emerald600
-                                )
-                                TextButton(onClick = { showApiKeyField = true }) {
-                                    Text("Edit Key")
-                                }
-                            }
-                        }
-                    } else {
-                        OutlinedTextField(
-                            value = apiKeyDraft,
-                            onValueChange = {
-                                apiKeyDraft = it
-                                onClearCloudError()
-                            },
-                            label = { Text("Firebase Web API Key (Saved Permanently)") },
-                            placeholder = { Text("AIzaSy...") },
-                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
-                            singleLine = true,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("cloud_api_key_input")
+            } else {
+                Button(
+                    onClick = onGoogleSignIn,
+                    enabled = !uiState.isCloudBusy,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("google_signin_button")
+                ) {
+                    if (uiState.isCloudBusy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
                         )
-                    }
-                    OutlinedTextField(
-                        value = emailDraft,
-                        onValueChange = {
-                            emailDraft = it
-                            onClearCloudError()
-                        },
-                        label = { Text("Retailer Email") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("cloud_email_input")
-                    )
-                    OutlinedTextField(
-                        value = passwordDraft,
-                        onValueChange = {
-                            passwordDraft = it
-                            onClearCloudError()
-                        },
-                        label = { Text("Password (min 6 chars)") },
-                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        trailingIcon = {
-                            IconButton(onClick = { showPassword = !showPassword }) {
-                                Icon(
-                                    imageVector = if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                    contentDescription = if (showPassword) "Hide password" else "Show password"
-                                )
-                            }
-                        },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("cloud_password_input")
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Button(
-                            onClick = { onSignInCloud(apiKeyDraft, emailDraft, passwordDraft) },
-                            enabled = !uiState.isCloudBusy,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("cloud_signin_button")
-                        ) {
-                            if (uiState.isCloudBusy) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.onPrimary
-                                )
-                            } else {
-                                Text("Sign In")
-                            }
-                        }
-                        OutlinedButton(
-                            onClick = { onSignUpCloud(apiKeyDraft, emailDraft, passwordDraft) },
-                            enabled = !uiState.isCloudBusy,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("cloud_signup_button")
-                        ) {
-                            Text("Create Account")
-                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text("Signing in with Google...")
+                    } else {
+                        Icon(Icons.Filled.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Sign in with Google")
                     }
                 }
             }
@@ -1071,4 +900,5 @@ private fun FirebaseCloudAccountCard(
         }
     }
 }
+
 

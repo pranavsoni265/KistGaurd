@@ -64,9 +64,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.PaymentMethod
+import com.example.data.RetailerFirestoreRepository
+import com.example.data.RetailerStore
+import com.example.data.attemptAutoSignIn
+import com.example.data.launchGoogleSignIn
+import com.example.dpc.KistGuardNotificationHelper
 import com.example.dpc.KistGuardPolicyEnforcer
 import com.example.ui.AppMode
 import com.example.ui.KistGuardViewModel
@@ -79,6 +88,7 @@ import com.example.ui.screens.RetailerDevicesScreen
 import com.example.ui.screens.RetailerShopSettingsScreen
 import com.example.ui.screens.SyncAuditScreen
 import com.example.ui.theme.KistGuardTheme
+import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.launch
 
 enum class KistGuardTab(
@@ -153,7 +163,32 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun KistGuardApp(
     dpcViewModel: KistGuardViewModel = viewModel(),
-    retailerViewModel: RetailerViewModel = viewModel()
+    retailerViewModel: RetailerViewModel = viewModel(
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY]) {
+                    "APPLICATION_KEY missing from CreationExtras"
+                }
+                val databaseId = app.getString(R.string.firestore_database_id)
+                val db = FirebaseFirestore.getInstance(databaseId)
+                val enforcer = KistGuardPolicyEnforcer(app)
+                val sys = enforcer.getSystemStatus()
+                val store = RetailerStore(
+                    context = app,
+                    defaultPackageName = sys.packageName,
+                    defaultChecksum = sys.apkSignatureSha256UrlSafe
+                )
+                val repository = RetailerFirestoreRepository(db)
+                val notificationHelper = KistGuardNotificationHelper(app)
+                RetailerViewModel(
+                    repository = repository,
+                    store = store,
+                    enforcer = enforcer,
+                    notificationHelper = notificationHelper
+                )
+            }
+        }
+    )
 ) {
     val dpcState by dpcViewModel.uiState.collectAsStateWithLifecycle()
     val retailerState by retailerViewModel.uiState.collectAsStateWithLifecycle()
@@ -162,6 +197,7 @@ fun KistGuardApp(
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
 
     var activeDpcTab by rememberSaveable { mutableStateOf(KistGuardTab.STATUS) }
     var activeRetailerTab by rememberSaveable { mutableStateOf(RetailerTab.DEVICES) }
@@ -172,6 +208,29 @@ fun KistGuardApp(
         if (isDeviceOwner) AppMode.CUSTOMER_DPC else storedMode
     } else {
         storedMode
+    }
+
+    val triggerGoogleSignIn: () -> Unit = {
+        retailerViewModel.setCloudBusy(true)
+        launchGoogleSignIn(
+            context = context,
+            credentialManager = credentialManager,
+            scope = scope,
+            onAuthSuccess = { user -> retailerViewModel.onGoogleSignInSuccess(user) },
+            onAuthError = { msg -> retailerViewModel.onGoogleSignInError(msg) },
+            onAuthCancelled = { retailerViewModel.onGoogleSignInCancelled() }
+        )
+    }
+
+    LaunchedEffect(effectiveMode) {
+        if (effectiveMode == AppMode.RETAILER && !retailerState.isCloudSyncActive) {
+            attemptAutoSignIn(
+                context = context,
+                credentialManager = credentialManager,
+                scope = scope,
+                onAuthSuccess = { user -> retailerViewModel.onGoogleSignInSuccess(user) }
+            )
+        }
     }
 
     val activateAdminLauncher = rememberLauncherForActivityResult(
@@ -385,7 +444,7 @@ fun KistGuardApp(
                             onDeleteReleased = retailerViewModel::deleteReleasedDevice,
                             onCopyMessage = showMessage,
                             onSyncCloudNow = { retailerViewModel.syncFromCloud(quiet = false) },
-                            onRefreshVerification = retailerViewModel::refreshCloudSessionAndSync,
+                            onGoogleSignIn = triggerGoogleSignIn,
                             onOpenCloudSettings = { activeRetailerTab = RetailerTab.SETTINGS }
                         )
 
@@ -418,13 +477,9 @@ fun KistGuardApp(
                                 retailerViewModel.switchMode(AppMode.CUSTOMER_DPC)
                             },
                             onCopyMessage = showMessage,
-                            onSignInCloud = retailerViewModel::signInCloud,
-                            onSignUpCloud = retailerViewModel::signUpCloud,
-                            onResendVerification = retailerViewModel::resendVerificationEmail,
-                            onRefreshCloudVerification = retailerViewModel::refreshCloudSessionAndSync,
+                            onGoogleSignIn = triggerGoogleSignIn,
                             onSyncCloudNow = { retailerViewModel.syncFromCloud(quiet = false) },
-                            onSignOutCloud = retailerViewModel::signOutCloud,
-                            onClearCloudError = retailerViewModel::clearCloudError
+                            onSignOutCloud = { retailerViewModel.signOutCloud(credentialManager) }
                         )
                     }
                 } else {

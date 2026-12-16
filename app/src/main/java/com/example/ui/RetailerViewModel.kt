@@ -1,26 +1,35 @@
 package com.example.ui
 
-import android.app.Application
-import androidx.lifecycle.AndroidViewModel
+import android.util.Log
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.data.CloudResult
+import com.example.data.CloudAccountState
 import com.example.data.EmiPaymentRecord
 import com.example.data.EnrollmentStatus
 import com.example.data.FinancedDeviceRecord
 import com.example.data.PaymentMethod
 import com.example.data.PolicyStatus
-import com.example.data.RetailerCloudApi
-import com.example.data.RetailerCloudSession
 import com.example.data.RetailerCommandType
 import com.example.data.RetailerDeviceCommandRecord
+import com.example.data.RetailerFirestoreRepository
 import com.example.data.RetailerGenerators
 import com.example.data.RetailerProfile
 import com.example.data.RetailerStore
+import com.example.data.signOutGoogleAndFirebase
 import com.example.dpc.KistGuardNotificationHelper
 import com.example.dpc.KistGuardPolicyEnforcer
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -37,15 +46,14 @@ data class RetailerUiState(
     val searchQuery: String = "",
     val statusFilter: PolicyStatus? = null,
     val bannerMessage: String? = null,
-    val cloudSession: RetailerCloudSession = RetailerCloudSession(),
+    val cloudAccount: CloudAccountState = CloudAccountState(),
     val isCloudBusy: Boolean = false,
     val cloudError: String? = null
 ) {
     val selectedDevice: FinancedDeviceRecord?
         get() = devices.firstOrNull { it.id == selectedDeviceId } ?: devices.firstOrNull()
 
-    val isCloudSyncActive: Boolean get() = cloudSession.isVerifiedCloudReady
-    val hasUnverifiedEmail: Boolean get() = cloudSession.isSignedIn && !cloudSession.emailVerified
+    val isCloudSyncActive: Boolean get() = cloudAccount.isSignedIn
 
     val totalCount: Int get() = devices.size
     val activeCount: Int get() = devices.count { it.policyStatus == PolicyStatus.ACTIVE }
@@ -55,15 +63,15 @@ data class RetailerUiState(
     val totalPendingPortfolio: Double get() = devices.sumOf { it.remainingAmount }
 }
 
-class RetailerViewModel(application: Application) : AndroidViewModel(application) {
-    private val enforcer = KistGuardPolicyEnforcer(application)
+class RetailerViewModel(
+    private val repository: RetailerFirestoreRepository,
+    private val store: RetailerStore,
+    private val enforcer: KistGuardPolicyEnforcer,
+    private val notificationHelper: KistGuardNotificationHelper,
+    private val auth: FirebaseAuth = Firebase.auth
+) : ViewModel() {
+
     private val sys = enforcer.getSystemStatus()
-    private val store = RetailerStore(
-        context = application,
-        defaultPackageName = sys.packageName,
-        defaultChecksum = sys.apkSignatureSha256UrlSafe
-    )
-    private val cloudApi = RetailerCloudApi()
 
     private val _appMode = MutableStateFlow(AppMode.RETAILER)
     val appMode: StateFlow<AppMode> = _appMode.asStateFlow()
@@ -73,14 +81,22 @@ class RetailerViewModel(application: Application) : AndroidViewModel(application
             profile = RetailerProfile(
                 dpcPackageName = sys.packageName,
                 dpcChecksumSha256 = sys.apkSignatureSha256UrlSafe
-            )
+            ),
+            cloudAccount = auth.currentUser.toAccountState()
         )
     )
     val uiState: StateFlow<RetailerUiState> = _uiState.asStateFlow()
 
+    private var activeUserId: String? = null
+    private var devicesObserverJob: Job? = null
+    private var profileSyncedForUid: String? = null
+
+    private val authStateListener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+        handleAuthStateChanged(firebaseAuth.currentUser)
+    }
+
     init {
         viewModelScope.launch {
-            var didAutoSync = false
             store.stateFlow.collect { stored ->
                 _appMode.value = if (stored.activeMode == "CUSTOMER_DPC") {
                     AppMode.CUSTOMER_DPC
@@ -94,15 +110,84 @@ class RetailerViewModel(application: Application) : AndroidViewModel(application
                     current.copy(
                         profile = stored.profile,
                         devices = stored.devices,
-                        selectedDeviceId = resolvedSelected,
-                        cloudSession = stored.cloudSession
+                        selectedDeviceId = resolvedSelected
                     )
                 }
-                if (!didAutoSync && stored.cloudSession.isVerifiedCloudReady) {
-                    didAutoSync = true
-                    syncFromCloud(quiet = true)
-                }
             }
+        }
+        auth.addAuthStateListener(authStateListener)
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        auth.removeAuthStateListener(authStateListener)
+        devicesObserverJob?.cancel()
+    }
+
+    private fun handleAuthStateChanged(user: FirebaseUser?) {
+        if (user == null || user.uid.isBlank()) {
+            devicesObserverJob?.cancel()
+            devicesObserverJob = null
+            activeUserId = null
+            profileSyncedForUid = null
+            _uiState.update {
+                it.copy(
+                    cloudAccount = CloudAccountState(),
+                    isCloudBusy = false
+                )
+            }
+            return
+        }
+
+        val account = user.toAccountState(synced = profileSyncedForUid == user.uid)
+        _uiState.update { it.copy(cloudAccount = account, cloudError = null) }
+
+        if (activeUserId != user.uid || devicesObserverJob == null) {
+            activeUserId = user.uid
+            startObservingDevices(user.uid)
+            viewModelScope.launch {
+                syncFromCloudInternal(user.uid, quiet = true)
+            }
+        }
+    }
+
+    private fun startObservingDevices(uid: String) {
+        devicesObserverJob?.cancel()
+        devicesObserverJob = viewModelScope.launch {
+            repository.observeDevices(uid)
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val rootError = firestoreError ?: error
+                    Log.w(TAG, "Error observing devices", rootError)
+                    if (auth.currentUser?.uid == uid) {
+                        _uiState.update {
+                            it.copy(
+                                isCloudBusy = false,
+                                cloudError = rootError.localizedMessage ?: "Failed to sync cloud devices"
+                            )
+                        }
+                    }
+                }
+                .collect { remoteDevices ->
+                    val existingById = _uiState.value.devices.associateBy { it.id }
+                    val merged = remoteDevices.map { remote ->
+                        val local = existingById[remote.id]
+                        if (local != null) {
+                            remote.copy(
+                                payments = if (remote.payments.isNotEmpty()) remote.payments else local.payments,
+                                commands = if (remote.commands.isNotEmpty()) remote.commands else local.commands
+                            )
+                        } else {
+                            remote
+                        }
+                    }
+                    if (merged.isNotEmpty() || _uiState.value.cloudAccount.profileSyncedToCloud) {
+                        store.saveDevices(merged)
+                    }
+                }
         }
     }
 
@@ -115,6 +200,20 @@ class RetailerViewModel(application: Application) : AndroidViewModel(application
 
     fun selectDevice(deviceId: String) {
         _uiState.update { it.copy(selectedDeviceId = deviceId) }
+        val uid = auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: return
+        viewModelScope.launch {
+            repository.fetchDeviceSubcollections(uid, deviceId)
+                .onSuccess { (payments, commands) ->
+                    val updated = _uiState.value.devices.map { dev ->
+                        if (dev.id == deviceId) {
+                            dev.copy(payments = payments, commands = commands)
+                        } else {
+                            dev
+                        }
+                    }
+                    store.saveDevices(updated)
+                }
+        }
     }
 
     fun updateSearch(query: String) {
@@ -129,264 +228,127 @@ class RetailerViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { it.copy(cloudError = null) }
     }
 
-    // --- Firebase Cloud Auth & Sync ---
+    fun setCloudBusy(busy: Boolean) {
+        _uiState.update { it.copy(isCloudBusy = busy, cloudError = if (busy) null else it.cloudError) }
+    }
 
-    fun signInCloud(apiKey: String, email: String, password: String) {
-        val cleanKey = apiKey.trim().ifBlank { _uiState.value.cloudSession.webApiKey.trim() }
-        val cleanEmail = email.trim()
-        if (cleanKey.isBlank()) {
-            _uiState.update { it.copy(cloudError = "Enter your Firebase Web API Key (from Project Settings).") }
-            return
-        }
-        if (!cleanEmail.contains("@") || cleanEmail.length < 5) {
-            _uiState.update { it.copy(cloudError = "Enter a valid retailer email address.") }
-            return
-        }
-        if (password.length < 6) {
-            _uiState.update { it.copy(cloudError = "Password must be at least 6 characters.") }
-            return
-        }
-
-        viewModelScope.launch {
-            _uiState.update { it.copy(isCloudBusy = true, cloudError = null) }
-            when (val res = cloudApi.signInWithEmailPassword(cleanKey, cleanEmail, password)) {
-                is CloudResult.Error -> {
-                    _uiState.update { it.copy(isCloudBusy = false, cloudError = res.message) }
-                }
-
-                is CloudResult.Success -> {
-                    val session = res.data
-                    store.saveCloudSession(session)
-                    if (session.emailVerified) {
-                        syncFromCloudInternal(session, quiet = false)
-                    } else {
-                        _uiState.update {
-                            it.copy(
-                                isCloudBusy = false,
-                                bannerMessage = "Signed in. Verify ${session.email} from your inbox, then tap Refresh."
-                            )
-                        }
-                    }
-                }
-            }
+    fun onGoogleSignInSuccess(user: FirebaseUser) {
+        handleAuthStateChanged(user)
+        _uiState.update {
+            it.copy(
+                isCloudBusy = false,
+                cloudError = null,
+                bannerMessage = "Signed in as ${user.email ?: "Retailer"} · Cloud Sync active."
+            )
         }
     }
 
-    fun signUpCloud(apiKey: String, email: String, password: String) {
-        val cleanKey = apiKey.trim().ifBlank { _uiState.value.cloudSession.webApiKey.trim() }
-        val cleanEmail = email.trim()
-        if (cleanKey.isBlank()) {
-            _uiState.update { it.copy(cloudError = "Enter your Firebase Web API Key (from Project Settings).") }
-            return
-        }
-        if (!cleanEmail.contains("@") || cleanEmail.length < 5) {
-            _uiState.update { it.copy(cloudError = "Enter a valid retailer email address.") }
-            return
-        }
-        if (password.length < 6) {
-            _uiState.update { it.copy(cloudError = "Password must be at least 6 characters.") }
-            return
-        }
-
-        viewModelScope.launch {
-            _uiState.update { it.copy(isCloudBusy = true, cloudError = null) }
-            when (val res = cloudApi.signUpWithEmailPassword(cleanKey, cleanEmail, password)) {
-                is CloudResult.Error -> {
-                    _uiState.update { it.copy(isCloudBusy = false, cloudError = res.message) }
-                }
-
-                is CloudResult.Success -> {
-                    store.saveCloudSession(res.data)
-                    _uiState.update {
-                        it.copy(
-                            isCloudBusy = false,
-                            bannerMessage = "Verification link sent to ${res.data.email}. Verify inbox, then tap Refresh."
-                        )
-                    }
-                }
-            }
+    fun onGoogleSignInError(message: String) {
+        _uiState.update {
+            it.copy(
+                isCloudBusy = false,
+                cloudError = message
+            )
         }
     }
 
-    fun resendVerificationEmail() {
-        val currentSession = _uiState.value.cloudSession
-        if (!currentSession.isSignedIn) return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isCloudBusy = true, cloudError = null) }
-            when (val fresh = cloudApi.ensureFreshSession(currentSession)) {
-                is CloudResult.Error -> {
-                    _uiState.update { it.copy(isCloudBusy = false, cloudError = fresh.message) }
-                }
-
-                is CloudResult.Success -> {
-                    store.saveCloudSession(fresh.data)
-                    when (val sent = cloudApi.sendVerificationEmail(fresh.data.webApiKey, fresh.data.idToken)) {
-                        is CloudResult.Error -> {
-                            _uiState.update { it.copy(isCloudBusy = false, cloudError = sent.message) }
-                        }
-
-                        is CloudResult.Success -> {
-                            _uiState.update {
-                                it.copy(
-                                    isCloudBusy = false,
-                                    bannerMessage = "Verification email resent to ${fresh.data.email}."
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    fun refreshCloudSessionAndSync() {
-        val currentSession = _uiState.value.cloudSession
-        if (!currentSession.isSignedIn) return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isCloudBusy = true, cloudError = null) }
-            when (val fresh = cloudApi.ensureFreshSession(currentSession)) {
-                is CloudResult.Error -> {
-                    _uiState.update { it.copy(isCloudBusy = false, cloudError = fresh.message) }
-                }
-
-                is CloudResult.Success -> {
-                    store.saveCloudSession(fresh.data)
-                    if (fresh.data.emailVerified) {
-                        syncFromCloudInternal(fresh.data, quiet = false)
-                    } else {
-                        _uiState.update {
-                            it.copy(
-                                isCloudBusy = false,
-                                cloudError = "Email still unverified. Click the Firebase link in your email and tap Refresh."
-                            )
-                        }
-                    }
-                }
-            }
-        }
+    fun onGoogleSignInCancelled() {
+        _uiState.update { it.copy(isCloudBusy = false) }
     }
 
     fun syncFromCloud(quiet: Boolean = false) {
-        val currentSession = _uiState.value.cloudSession
-        if (!currentSession.isVerifiedCloudReady) return
+        val uid = auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: return
         viewModelScope.launch {
-            if (!quiet) {
-                _uiState.update { it.copy(isCloudBusy = true, cloudError = null) }
-            }
-            when (val fresh = cloudApi.ensureFreshSession(currentSession)) {
-                is CloudResult.Error -> {
-                    _uiState.update {
-                        it.copy(
-                            isCloudBusy = false,
-                            cloudError = fresh.message,
-                            bannerMessage = if (!quiet) fresh.message else it.bannerMessage
-                        )
-                    }
-                }
-
-                is CloudResult.Success -> {
-                    store.saveCloudSession(fresh.data)
-                    if (fresh.data.emailVerified) {
-                        syncFromCloudInternal(fresh.data, quiet = quiet)
-                    } else {
-                        _uiState.update {
-                            it.copy(
-                                isCloudBusy = false,
-                                cloudError = "Email verification required before syncing."
-                            )
-                        }
-                    }
-                }
-            }
+            syncFromCloudInternal(uid, quiet = quiet)
         }
     }
 
-    private suspend fun syncFromCloudInternal(session: RetailerCloudSession, quiet: Boolean) {
-        var activeSession = session
-        when (val profileRes = cloudApi.fetchRetailerProfile(
-            session = activeSession,
+    private suspend fun syncFromCloudInternal(uid: String, quiet: Boolean) {
+        if (!quiet) {
+            _uiState.update { it.copy(isCloudBusy = true, cloudError = null) }
+        }
+        repository.fetchRetailerProfile(
             fallbackPkg = sys.packageName,
             fallbackChecksum = sys.apkSignatureSha256UrlSafe
-        )) {
-            is CloudResult.Error -> {
+        ).fold(
+            onFailure = { error ->
                 _uiState.update {
                     it.copy(
                         isCloudBusy = false,
-                        cloudError = profileRes.message,
-                        bannerMessage = if (!quiet) profileRes.message else it.bannerMessage
+                        cloudError = error.localizedMessage ?: "Failed to load retailer profile.",
+                        bannerMessage = if (!quiet) error.localizedMessage else it.bannerMessage
                     )
                 }
                 return
-            }
-
-            is CloudResult.Success -> {
-                val remoteProfile = profileRes.data
+            },
+            onSuccess = { remoteProfile ->
                 if (remoteProfile == null) {
                     val localProfile = _uiState.value.profile
-                    when (val createRes = cloudApi.upsertRetailerProfile(activeSession, localProfile, isCreate = true)) {
-                        is CloudResult.Error -> {
+                    repository.upsertRetailerProfile(localProfile, isCreate = true)
+                        .onFailure { error ->
                             _uiState.update {
                                 it.copy(
                                     isCloudBusy = false,
-                                    cloudError = createRes.message,
-                                    bannerMessage = if (!quiet) createRes.message else it.bannerMessage
+                                    cloudError = error.localizedMessage ?: "Failed to create retailer profile.",
+                                    bannerMessage = if (!quiet) error.localizedMessage else it.bannerMessage
                                 )
                             }
                             return
                         }
-
-                        is CloudResult.Success -> {
-                            activeSession = activeSession.copy(profileSyncedToCloud = true)
-                            store.saveCloudSession(activeSession)
-                        }
-                    }
                 } else {
                     val mergedProfile = remoteProfile.copy(
                         frpAccountIds = _uiState.value.profile.frpAccountIds
                     )
                     store.saveProfile(mergedProfile)
-                    activeSession = activeSession.copy(profileSyncedToCloud = true)
-                    store.saveCloudSession(activeSession)
+                }
+                profileSyncedForUid = uid
+                _uiState.update {
+                    it.copy(cloudAccount = it.cloudAccount.copy(profileSyncedToCloud = true))
                 }
             }
-        }
+        )
 
-        when (val devicesRes = cloudApi.fetchDevicesByOwner(activeSession)) {
-            is CloudResult.Error -> {
+        repository.fetchDevicesWithHistory(uid).fold(
+            onFailure = { error ->
                 _uiState.update {
                     it.copy(
                         isCloudBusy = false,
-                        cloudError = devicesRes.message,
-                        bannerMessage = if (!quiet) devicesRes.message else it.bannerMessage
+                        cloudError = error.localizedMessage ?: "Failed to sync devices.",
+                        bannerMessage = if (!quiet) error.localizedMessage else it.bannerMessage
                     )
                 }
-            }
-
-            is CloudResult.Success -> {
-                store.saveDevices(devicesRes.data)
+            },
+            onSuccess = { remoteDevices ->
+                if (remoteDevices.isNotEmpty()) {
+                    store.saveDevices(remoteDevices)
+                }
                 _uiState.update {
                     it.copy(
                         isCloudBusy = false,
                         cloudError = null,
                         bannerMessage = if (!quiet) {
-                            "Cloud synced (${devicesRes.data.size} phone${if (devicesRes.data.size == 1) "" else "s"})."
+                            "Cloud synced (${remoteDevices.size} phone${if (remoteDevices.size == 1) "" else "s"})."
                         } else {
                             it.bannerMessage
                         }
                     )
                 }
             }
-        }
+        )
     }
 
-    fun signOutCloud() {
-        viewModelScope.launch {
-            store.clearCloudSession(keepApiKey = true)
+    fun signOutCloud(credentialManager: CredentialManager) {
+        devicesObserverJob?.cancel()
+        devicesObserverJob = null
+        activeUserId = null
+        profileSyncedForUid = null
+        signOutGoogleAndFirebase(credentialManager, viewModelScope) {
             _uiState.update {
                 it.copy(
+                    cloudAccount = CloudAccountState(),
                     isCloudBusy = false,
                     cloudError = null,
-                    bannerMessage = "Signed out of Cloud Sync. Local mode active."
+                    bannerMessage = "Signed out of Google Cloud Sync. Local mode active."
                 )
             }
         }
@@ -397,9 +359,9 @@ class RetailerViewModel(application: Application) : AndroidViewModel(application
     fun saveShopProfile(updated: RetailerProfile) {
         viewModelScope.launch {
             store.saveProfile(updated)
-            val session = _uiState.value.cloudSession
-            if (session.isVerifiedCloudReady) {
-                syncProfileToCloud(session, updated, successMsg = "Shop settings saved & synced to Cloud.")
+            val uid = auth.currentUser?.uid?.takeIf { it.isNotBlank() }
+            if (uid != null) {
+                syncProfileToCloud(uid, updated, successMsg = "Shop settings saved & synced to Cloud.")
             } else {
                 _uiState.update { it.copy(bannerMessage = "Shop settings & DPC defaults saved.") }
             }
@@ -414,9 +376,9 @@ class RetailerViewModel(application: Application) : AndroidViewModel(application
         val updated = _uiState.value.profile.copy(dpcApkUrl = trimmed)
         viewModelScope.launch {
             store.saveProfile(updated)
-            val session = _uiState.value.cloudSession
-            if (session.isVerifiedCloudReady) {
-                syncProfileToCloud(session, updated, successMsg = "QR APK download URL updated & synced.")
+            val uid = auth.currentUser?.uid?.takeIf { it.isNotBlank() }
+            if (uid != null) {
+                syncProfileToCloud(uid, updated, successMsg = "QR APK download URL updated & synced.")
             } else {
                 _uiState.update { it.copy(bannerMessage = "QR APK download URL updated.") }
             }
@@ -425,67 +387,52 @@ class RetailerViewModel(application: Application) : AndroidViewModel(application
     }
 
     private suspend fun syncProfileToCloud(
-        session: RetailerCloudSession,
+        uid: String,
         profile: RetailerProfile,
         successMsg: String
     ) {
         _uiState.update { it.copy(isCloudBusy = true, cloudError = null) }
-        when (val fresh = cloudApi.ensureFreshSession(session)) {
-            is CloudResult.Error -> {
+        val isCreate = if (profileSyncedForUid != uid) {
+            repository.fetchRetailerProfile(sys.packageName, sys.apkSignatureSha256UrlSafe)
+                .fold(
+                    onSuccess = { it == null },
+                    onFailure = { err ->
+                        _uiState.update {
+                            it.copy(
+                                isCloudBusy = false,
+                                cloudError = err.localizedMessage,
+                                bannerMessage = "Saved locally; cloud error: ${err.localizedMessage}"
+                            )
+                        }
+                        return
+                    }
+                )
+        } else {
+            false
+        }
+
+        repository.upsertRetailerProfile(profile, isCreate = isCreate).fold(
+            onFailure = { err ->
                 _uiState.update {
                     it.copy(
                         isCloudBusy = false,
-                        cloudError = fresh.message,
-                        bannerMessage = "Saved locally; cloud error: ${fresh.message}"
+                        cloudError = err.localizedMessage,
+                        bannerMessage = "Saved locally; cloud error: ${err.localizedMessage}"
+                    )
+                }
+            },
+            onSuccess = {
+                profileSyncedForUid = uid
+                _uiState.update {
+                    it.copy(
+                        isCloudBusy = false,
+                        cloudError = null,
+                        cloudAccount = it.cloudAccount.copy(profileSyncedToCloud = true),
+                        bannerMessage = successMsg
                     )
                 }
             }
-
-            is CloudResult.Success -> {
-                var active = fresh.data
-                val existingRemote = if (!active.profileSyncedToCloud) {
-                    when (val fetched = cloudApi.fetchRetailerProfile(active, sys.packageName, sys.apkSignatureSha256UrlSafe)) {
-                        is CloudResult.Success -> fetched.data
-                        is CloudResult.Error -> {
-                            _uiState.update {
-                                it.copy(
-                                    isCloudBusy = false,
-                                    cloudError = fetched.message,
-                                    bannerMessage = "Saved locally; cloud error: ${fetched.message}"
-                                )
-                            }
-                            return
-                        }
-                    }
-                } else {
-                    profile
-                }
-                val isCreate = existingRemote == null
-                when (val res = cloudApi.upsertRetailerProfile(active, profile, isCreate = isCreate)) {
-                    is CloudResult.Error -> {
-                        _uiState.update {
-                            it.copy(
-                                isCloudBusy = false,
-                                cloudError = res.message,
-                                bannerMessage = "Saved locally; cloud error: ${res.message}"
-                            )
-                        }
-                    }
-
-                    is CloudResult.Success -> {
-                        active = active.copy(profileSyncedToCloud = true)
-                        store.saveCloudSession(active)
-                        _uiState.update {
-                            it.copy(
-                                isCloudBusy = false,
-                                cloudError = null,
-                                bannerMessage = successMsg
-                            )
-                        }
-                    }
-                }
-            }
-        }
+        )
     }
 
     // --- Device Registration & Remote DPC Commands ---
@@ -578,14 +525,13 @@ class RetailerViewModel(application: Application) : AndroidViewModel(application
             }
             onCreated(newDevice.id)
 
-            val session = _uiState.value.cloudSession
-            if (session.isVerifiedCloudReady) {
+            val uid = auth.currentUser?.uid?.takeIf { it.isNotBlank() }
+            if (uid != null) {
                 runCloudMutation(
-                    session = session,
                     successBanner = "Registered & synced to Cloud (${newDevice.activationKey})."
-                ) { fresh ->
-                    ensureProfileExistsInCloud(fresh, profile)
-                    cloudApi.createDeviceAtomic(fresh, profile, newDevice)
+                ) {
+                    ensureProfileExistsInCloud(uid, profile)
+                    repository.createDeviceAtomic(profile, newDevice)
                 }
             }
         }
@@ -640,14 +586,13 @@ class RetailerViewModel(application: Application) : AndroidViewModel(application
                     bannerMessage = "Demo handset ready (${demo.activationKey}). Try Lock / Reminder / Unlock!"
                 )
             }
-            val session = _uiState.value.cloudSession
-            if (session.isVerifiedCloudReady) {
+            val uid = auth.currentUser?.uid?.takeIf { it.isNotBlank() }
+            if (uid != null) {
                 runCloudMutation(
-                    session = session,
                     successBanner = "Demo device synced to Cloud (${demo.activationKey})."
-                ) { fresh ->
-                    ensureProfileExistsInCloud(fresh, profile)
-                    cloudApi.createDeviceAtomic(fresh, profile, demo)
+                ) {
+                    ensureProfileExistsInCloud(uid, profile)
+                    repository.createDeviceAtomic(profile, demo)
                 }
             }
         }
@@ -725,21 +670,19 @@ class RetailerViewModel(application: Application) : AndroidViewModel(application
 
         val profile = _uiState.value.profile
         persistUpdatedDevice(updatedDevice, "Command sent: ${commandType.label} (v${updatedDevice.commandVersion})") {
-            val session = _uiState.value.cloudSession
-            if (session.isVerifiedCloudReady) {
+            if (auth.currentUser?.uid?.isNotBlank() == true) {
                 runCloudMutation(
-                    session = session,
                     successBanner = "Cloud synced: ${commandType.label} (v${updatedDevice.commandVersion})"
-                ) { fresh ->
+                ) {
                     if (newStatus == PolicyStatus.RELEASED) {
-                        cloudApi.releaseNocAtomic(fresh, profile, updatedDevice, cmdRecord)
+                        repository.releaseNocAtomic(profile, updatedDevice, cmdRecord)
                     } else {
-                        cloudApi.updateDeviceStatusAtomic(fresh, profile, updatedDevice, cmdRecord)
+                        repository.updateDeviceStatusAtomic(profile, updatedDevice, cmdRecord)
                     }
                 }
             }
         }
-        KistGuardNotificationHelper(getApplication()).showPolicyNotification(
+        notificationHelper.showPolicyNotification(
             policy = updatedDevice.toDevicePolicy(profile),
             previousStatus = current.policyStatus
         )
@@ -763,13 +706,11 @@ class RetailerViewModel(application: Application) : AndroidViewModel(application
         )
         val profile = _uiState.value.profile
         persistUpdatedDevice(updated, "Marked ${current.activationKey} as Enrolled.") {
-            val session = _uiState.value.cloudSession
-            if (session.isVerifiedCloudReady) {
+            if (auth.currentUser?.uid?.isNotBlank() == true) {
                 runCloudMutation(
-                    session = session,
                     successBanner = "Enrolled status synced to Cloud (${current.activationKey})."
-                ) { fresh ->
-                    cloudApi.updateDeviceStatusAtomic(fresh, profile, updated, cmdRecord)
+                ) {
+                    repository.updateDeviceStatusAtomic(profile, updated, cmdRecord)
                 }
             }
         }
@@ -803,13 +744,11 @@ class RetailerViewModel(application: Application) : AndroidViewModel(application
         )
         val profile = _uiState.value.profile
         persistUpdatedDevice(updated, "Hardware restrictions updated (v${updated.commandVersion}).") {
-            val session = _uiState.value.cloudSession
-            if (session.isVerifiedCloudReady) {
+            if (auth.currentUser?.uid?.isNotBlank() == true) {
                 runCloudMutation(
-                    session = session,
                     successBanner = "Restrictions synced to Cloud (v${updated.commandVersion})."
-                ) { fresh ->
-                    cloudApi.updateRestrictionsAtomic(fresh, profile, updated, cmdRecord)
+                ) {
+                    repository.updateRestrictionsAtomic(profile, updated, cmdRecord)
                 }
             }
         }
@@ -870,18 +809,16 @@ class RetailerViewModel(application: Application) : AndroidViewModel(application
         val profile = _uiState.value.profile
         val msg = "Recorded EMI #$nextInstallment (₹${amount.toInt()})${if (shouldUnlock) " · Device Unlocked!" else ""}"
         persistUpdatedDevice(updated, msg) {
-            val session = _uiState.value.cloudSession
-            if (session.isVerifiedCloudReady) {
+            if (auth.currentUser?.uid?.isNotBlank() == true) {
                 runCloudMutation(
-                    session = session,
                     successBanner = "Cloud synced: $msg"
-                ) { fresh ->
-                    cloudApi.recordPaymentAtomic(fresh, profile, updated, payment, unlockCmd)
+                ) {
+                    repository.recordPaymentAtomic(profile, updated, payment, unlockCmd)
                 }
             }
         }
         if (shouldUnlock) {
-            KistGuardNotificationHelper(getApplication()).showPolicyNotification(
+            notificationHelper.showPolicyNotification(
                 policy = updated.toDevicePolicy(profile),
                 previousStatus = current.policyStatus
             )
@@ -900,13 +837,11 @@ class RetailerViewModel(application: Application) : AndroidViewModel(application
                     bannerMessage = "Removed device record."
                 )
             }
-            val session = _uiState.value.cloudSession
-            if (session.isVerifiedCloudReady && target.policyStatus == PolicyStatus.RELEASED) {
+            if (auth.currentUser?.uid?.isNotBlank() == true && target.policyStatus == PolicyStatus.RELEASED) {
                 runCloudMutation(
-                    session = session,
                     successBanner = "Removed NOC record from Cloud."
-                ) { fresh ->
-                    cloudApi.deleteReleasedDeviceAtomic(fresh, target)
+                ) {
+                    repository.deleteReleasedDeviceAtomic(target)
                 }
             }
         }
@@ -937,71 +872,65 @@ class RetailerViewModel(application: Application) : AndroidViewModel(application
     }
 
     private suspend fun ensureProfileExistsInCloud(
-        session: RetailerCloudSession,
+        uid: String,
         profile: RetailerProfile
     ) {
-        if (session.profileSyncedToCloud) return
-        val remote = cloudApi.fetchRetailerProfile(session, sys.packageName, sys.apkSignatureSha256UrlSafe)
-        if (remote is CloudResult.Success && remote.data == null) {
-            val res = cloudApi.upsertRetailerProfile(session, profile, isCreate = true)
-            if (res is CloudResult.Success) {
-                store.saveCloudSession(session.copy(profileSyncedToCloud = true))
+        if (profileSyncedForUid == uid) return
+        val remote = repository.fetchRetailerProfile(sys.packageName, sys.apkSignatureSha256UrlSafe).getOrNull()
+        if (remote == null) {
+            repository.upsertRetailerProfile(profile, isCreate = true)
+                .onSuccess {
+                    profileSyncedForUid = uid
+                    _uiState.update {
+                        it.copy(cloudAccount = it.cloudAccount.copy(profileSyncedToCloud = true))
+                    }
+                }
+        } else {
+            profileSyncedForUid = uid
+            _uiState.update {
+                it.copy(cloudAccount = it.cloudAccount.copy(profileSyncedToCloud = true))
             }
-        } else if (remote is CloudResult.Success && remote.data != null) {
-            store.saveCloudSession(session.copy(profileSyncedToCloud = true))
         }
     }
 
     private suspend fun runCloudMutation(
-        session: RetailerCloudSession,
         successBanner: String,
-        block: suspend (RetailerCloudSession) -> CloudResult<Unit>
+        block: suspend () -> Result<Unit>
     ) {
         _uiState.update { it.copy(isCloudBusy = true, cloudError = null) }
-        when (val fresh = cloudApi.ensureFreshSession(session)) {
-            is CloudResult.Error -> {
+        block().fold(
+            onFailure = { error ->
                 _uiState.update {
                     it.copy(
                         isCloudBusy = false,
-                        cloudError = fresh.message,
-                        bannerMessage = "Updated locally; Cloud error: ${fresh.message}"
+                        cloudError = error.localizedMessage ?: "Cloud sync failed.",
+                        bannerMessage = "Updated locally; Cloud sync failed: ${error.localizedMessage ?: "Permission or network error"}"
+                    )
+                }
+            },
+            onSuccess = {
+                _uiState.update {
+                    it.copy(
+                        isCloudBusy = false,
+                        cloudError = null,
+                        bannerMessage = successBanner
                     )
                 }
             }
+        )
+    }
 
-            is CloudResult.Success -> {
-                store.saveCloudSession(fresh.data)
-                if (!fresh.data.emailVerified) {
-                    _uiState.update {
-                        it.copy(
-                            isCloudBusy = false,
-                            cloudError = "Email verification required for cloud sync."
-                        )
-                    }
-                    return
-                }
-                when (val res = block(fresh.data)) {
-                    is CloudResult.Error -> {
-                        _uiState.update {
-                            it.copy(
-                                isCloudBusy = false,
-                                cloudError = res.message,
-                                bannerMessage = "Updated locally; Cloud sync failed: ${res.message}"
-                            )
-                        }
-                    }
+    private fun FirebaseUser?.toAccountState(synced: Boolean = false): CloudAccountState {
+        if (this == null) return CloudAccountState()
+        return CloudAccountState(
+            uid = uid,
+            email = email.orEmpty(),
+            displayName = displayName.orEmpty(),
+            profileSyncedToCloud = synced
+        )
+    }
 
-                    is CloudResult.Success -> {
-                        _uiState.update {
-                            it.copy(
-                                isCloudBusy = false,
-                                cloudError = null,
-                                bannerMessage = successBanner
-                            )
-                        }
-                    }
-                }
-            }
-        }
+    companion object {
+        private const val TAG = "RetailerVM"
     }
 }

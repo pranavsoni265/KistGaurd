@@ -1,8 +1,8 @@
 package com.example
 
+import com.example.data.CloudAccountState
 import com.example.data.KistGuardValidators
 import com.example.data.PolicyStatus
-import com.example.data.RetailerCloudSession
 import com.example.data.RetailerGenerators
 import com.example.dpc.OfflineUnlockCodec
 import org.junit.Assert.assertEquals
@@ -36,18 +36,16 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun `tracks cloud sync readiness only when signed in and email verified`() {
-        val empty = RetailerCloudSession(webApiKey = "key")
-        assertFalse(empty.isSignedIn)
-        assertFalse(empty.isVerifiedCloudReady)
+    fun `tracks cloud sync readiness from Firebase Google Sign-In state`() {
+        val signedOut = CloudAccountState()
+        assertFalse(signedOut.isSignedIn)
 
-        val unverified = empty.copy(uid = "u1", refreshToken = "r1", emailVerified = false)
-        assertTrue(unverified.isSignedIn)
-        assertFalse(unverified.isVerifiedCloudReady)
-
-        val verified = unverified.copy(emailVerified = true)
-        assertTrue(verified.isSignedIn)
-        assertTrue(verified.isVerifiedCloudReady)
+        val signedIn = CloudAccountState(
+            uid = "google_uid_123",
+            email = "retailer@example.com",
+            displayName = "Parth Telecom"
+        )
+        assertTrue(signedIn.isSignedIn)
     }
 
     @Test
