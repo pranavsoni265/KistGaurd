@@ -230,6 +230,16 @@ class ExampleRobolectricTest {
         val qrJson = QrProvisioningUtils.buildAndroidEnterpriseProvisioningJson(migrated, device)
         val parsedObj = org.json.JSONObject(qrJson)
         assertFalse(parsedObj.has("android.app.extra.PROVISIONING_DEVICE_ADMIN_SIGNATURE_CHECKSUM"))
-        assertTrue(parsedObj.getBoolean("android.app.extra.PROVISIONING_USE_MOBILE_DATA"))
+        assertFalse(parsedObj.has("android.app.extra.PROVISIONING_USE_MOBILE_DATA"))
+        assertFalse(parsedObj.has("android.app.extra.PROVISIONING_WIFI_SSID"))
+
+        val withWifi = migrated.copy(wifiSsid = "ParthShop5G", wifiPassword = "secret123")
+        val wifiQrObj = org.json.JSONObject(
+            QrProvisioningUtils.buildAndroidEnterpriseProvisioningJson(withWifi, device)
+        )
+        assertEquals("ParthShop5G", wifiQrObj.getString("android.app.extra.PROVISIONING_WIFI_SSID"))
+        assertEquals("WPA", wifiQrObj.getString("android.app.extra.PROVISIONING_WIFI_SECURITY_TYPE"))
+        assertEquals("secret123", wifiQrObj.getString("android.app.extra.PROVISIONING_WIFI_PASSWORD"))
+        assertFalse(wifiQrObj.has("android.app.extra.PROVISIONING_USE_MOBILE_DATA"))
     }
 }

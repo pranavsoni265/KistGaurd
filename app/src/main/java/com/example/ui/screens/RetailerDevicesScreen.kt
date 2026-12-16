@@ -71,6 +71,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -142,6 +143,14 @@ fun RetailerDevicesScreen(
         onCreated: (String) -> Unit
     ) -> String?,
     onUpdateApkDownloadUrl: (String) -> String?,
+    onUpdateQrConfig: (
+        apkUrl: String,
+        checksumSha256: String?,
+        wifiSsid: String?,
+        wifiPassword: String?,
+        useMobileData: Boolean?,
+        silent: Boolean
+    ) -> String? = { url, _, _, _, _, _ -> onUpdateApkDownloadUrl(url) },
     onIssueCommand: (deviceId: String, status: PolicyStatus, title: String?, message: String?) -> Unit,
     onMarkEnrolled: (deviceId: String) -> Unit,
     onUpdateRestrictions: (String, Boolean, Boolean, Boolean, Boolean) -> Unit,
@@ -364,7 +373,7 @@ fun RetailerDevicesScreen(
             profile = uiState.profile,
             device = qrDevice,
             onDismiss = { qrPreviewDeviceId = null },
-            onSaveApkUrl = onUpdateApkDownloadUrl,
+            onSaveQrConfig = onUpdateQrConfig,
             onCopy = { label, value ->
                 copyValue(context, label, value)
                 onCopyMessage("Copied $label")
@@ -1285,11 +1294,21 @@ private fun ProvisioningQrDialog(
     profile: RetailerProfile,
     device: FinancedDeviceRecord,
     onDismiss: () -> Unit,
-    onSaveApkUrl: (String) -> String?,
+    onSaveQrConfig: (
+        apkUrl: String,
+        checksumSha256: String?,
+        wifiSsid: String?,
+        wifiPassword: String?,
+        useMobileData: Boolean?,
+        silent: Boolean
+    ) -> String?,
     onCopy: (String, String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     var apkUrlDraft by remember(profile.dpcApkUrl) { mutableStateOf(profile.dpcApkUrl) }
+    var checksumDraft by remember(profile.dpcChecksumSha256) { mutableStateOf(profile.dpcChecksumSha256) }
+    var wifiSsidDraft by remember(profile.wifiSsid) { mutableStateOf(profile.wifiSsid) }
+    var wifiPassDraft by remember(profile.wifiPassword) { mutableStateOf(profile.wifiPassword) }
     var apkUrlError by remember { mutableStateOf<String?>(null) }
     var isTestingLink by remember { mutableStateOf(false) }
     var linkTestMessage by remember { mutableStateOf<String?>(null) }
@@ -1297,6 +1316,26 @@ private fun ProvisioningQrDialog(
     val isPlaceholderUrl = profile.dpcApkUrl.contains("kistguard.app", ignoreCase = true) ||
         !profile.dpcApkUrl.startsWith("https://")
     val isRedirectProneGithubRelease = apkUrlDraft.trim().contains("/releases/download/", ignoreCase = true)
+
+    val hasPendingEdits = apkUrlDraft.trim() != profile.dpcApkUrl ||
+        checksumDraft.trim().trimEnd('=') != profile.dpcChecksumSha256.trim().trimEnd('=') ||
+        wifiSsidDraft.trim() != profile.wifiSsid.trim() ||
+        wifiPassDraft != profile.wifiPassword
+
+    LaunchedEffect(profile.dpcApkUrl) {
+        if (profile.dpcApkUrl.startsWith("https://")) {
+            val result = checkApkUrlAndChecksum(profile.dpcApkUrl)
+            val remoteSha = result.hostedChecksum
+            if (!remoteSha.isNullOrBlank() &&
+                remoteSha != profile.dpcChecksumSha256.trim().trimEnd('=')
+            ) {
+                checksumDraft = remoteSha
+                onSaveQrConfig(profile.dpcApkUrl, remoteSha, null, null, null, true)
+                linkTestSuccess = result.ok
+                linkTestMessage = "${result.message} · QR Checksum synced!"
+            }
+        }
+    }
 
     val qrPayload = remember(profile, device) {
         QrProvisioningUtils.buildAndroidEnterpriseProvisioningJson(profile, device)
@@ -1315,7 +1354,11 @@ private fun ProvisioningQrDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Hard-reset phone ni Welcome screen par 6-tap karine aa QR scan karo — Android Setup Wizard direct KistGuard DPC download karine Device Owner set kari dese.",
+                    text = if (profile.wifiSsid.isNotBlank()) {
+                        "Welcome screen par 6-tap karke QR scan karein — phone '${profile.wifiSsid}' Wi-Fi se auto-connect hokar KistGuard DPC install karega."
+                    } else {
+                        "Welcome screen par 6-tap karke QR scan karein — Setup Wizard pehle Wi-Fi password poochega (ya niche Shop Wi-Fi save karein auto-connect ke liye)."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1369,6 +1412,27 @@ private fun ProvisioningQrDialog(
                 }
 
                 OutlinedTextField(
+                    value = wifiSsidDraft,
+                    onValueChange = { wifiSsidDraft = it },
+                    label = { Text("Shop Wi-Fi Name / SSID (Optional)") },
+                    placeholder = { Text("Blank = ask Wi-Fi on reset phone") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("qr_wifi_ssid_input")
+                )
+
+                OutlinedTextField(
+                    value = wifiPassDraft,
+                    onValueChange = { wifiPassDraft = it },
+                    label = { Text("Shop Wi-Fi Password (Optional)") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("qr_wifi_password_input")
+                )
+
+                OutlinedTextField(
                     value = apkUrlDraft,
                     onValueChange = {
                         apkUrlDraft = it
@@ -1384,19 +1448,39 @@ private fun ProvisioningQrDialog(
                         .testTag("qr_apk_url_input")
                 )
 
+                OutlinedTextField(
+                    value = checksumDraft,
+                    onValueChange = { checksumDraft = it },
+                    label = { Text("Hosted APK SHA-256 Checksum") },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("qr_checksum_input")
+                )
+
                 apkUrlError?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 }
 
-                if (apkUrlDraft.trim() != profile.dpcApkUrl) {
+                if (hasPendingEdits) {
                     Button(
-                        onClick = { apkUrlError = onSaveApkUrl(apkUrlDraft) },
+                        onClick = {
+                            apkUrlError = onSaveQrConfig(
+                                apkUrlDraft,
+                                checksumDraft,
+                                wifiSsidDraft,
+                                wifiPassDraft,
+                                false,
+                                false
+                            )
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
                             .testTag("qr_save_apk_url_button")
                     ) {
-                        Text("Update QR with APK URL")
+                        Text("Save & Update QR Code")
                     }
                 }
 
@@ -1408,9 +1492,17 @@ private fun ProvisioningQrDialog(
                         linkTestMessage = null
                         linkTestSuccess = null
                         scope.launch {
-                            val result = checkApkUrlReachability(targetUrl)
-                            linkTestSuccess = result.first
-                            linkTestMessage = result.second
+                            val result = checkApkUrlAndChecksum(targetUrl)
+                            val remoteSha = result.hostedChecksum
+                            if (!remoteSha.isNullOrBlank()) {
+                                checksumDraft = remoteSha
+                                onSaveQrConfig(targetUrl, remoteSha, wifiSsidDraft, wifiPassDraft, false, true)
+                                linkTestSuccess = result.ok
+                                linkTestMessage = "${result.message} · Checksum synced ($remoteSha)"
+                            } else {
+                                linkTestSuccess = result.ok
+                                linkTestMessage = result.message
+                            }
                             isTestingLink = false
                         }
                     },
@@ -1422,11 +1514,11 @@ private fun ProvisioningQrDialog(
                     if (isTestingLink) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Testing APK Link...")
+                        Text("Checking Link & Checksum...")
                     } else {
                         Icon(Icons.Filled.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Test APK Link (Check HTTP 200)")
+                        Text("Test APK Link & Sync Checksum")
                     }
                 }
 
@@ -1448,19 +1540,6 @@ private fun ProvisioningQrDialog(
                             modifier = Modifier.padding(10.dp)
                         )
                     }
-                }
-
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "Tip: Customer phone par QR install karne ke liye Retailer phone pe bhi wahi GitHub-built APK install rakho taaki SHA-256 signature checksum (${profile.dpcChecksumSha256.take(10).ifBlank { "auto" }}...) download hone wale APK se match kare.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(10.dp)
-                    )
                 }
 
                 CopyableCredentialRow(
@@ -1500,7 +1579,13 @@ private fun ProvisioningQrDialog(
     )
 }
 
-private suspend fun checkApkUrlReachability(url: String): Pair<Boolean?, String> = withContext(Dispatchers.IO) {
+private data class ApkReachabilityResult(
+    val ok: Boolean?,
+    val message: String,
+    val hostedChecksum: String? = null
+)
+
+private suspend fun checkApkUrlAndChecksum(url: String): ApkReachabilityResult = withContext(Dispatchers.IO) {
     runCatching {
         val client = OkHttpClient.Builder()
             .followRedirects(false)
@@ -1510,34 +1595,77 @@ private suspend fun checkApkUrlReachability(url: String): Pair<Boolean?, String>
             .build()
 
         val headReq = Request.Builder().url(url).head().build()
-        client.newCall(headReq).execute().use { resp ->
+        val baseResult = client.newCall(headReq).execute().use { resp ->
             val code = resp.code
-            if (code in 300..399) {
-                val loc = resp.header("Location").orEmpty()
-                return@runCatching null to "Redirect ($code) detected -> ${loc.take(60)}. Setup Wizard can stall on redirects. Use the direct apk-dist raw URL."
-            }
-            if (code == 200 || code == 206) {
-                val len = resp.header("Content-Length")?.toLongOrNull() ?: -1L
-                val sizeInfo = if (len > 0) String.format(Locale.US, " · %.1f MB", len / (1024.0 * 1024.0)) else ""
-                return@runCatching true to "Direct HTTP $code OK$sizeInfo (No redirect — ready for fast QR download)"
-            }
-            if (code == 405) {
-                val rangeReq = Request.Builder().url(url).addHeader("Range", "bytes=0-0").get().build()
-                client.newCall(rangeReq).execute().use { rangeResp ->
-                    val rCode = rangeResp.code
-                    if (rCode == 200 || rCode == 206) {
-                        return@runCatching true to "Direct HTTP $rCode OK (Ready for fast QR download)"
+            when {
+                code in 300..399 -> {
+                    val loc = resp.header("Location").orEmpty()
+                    ApkReachabilityResult(
+                        ok = null,
+                        message = "Redirect ($code) detected -> ${loc.take(60)}. Use the direct apk-dist raw URL."
+                    )
+                }
+                code == 200 || code == 206 -> {
+                    val len = resp.header("Content-Length")?.toLongOrNull() ?: -1L
+                    val sizeInfo = if (len > 0) String.format(Locale.US, " · %.1f MB", len / (1024.0 * 1024.0)) else ""
+                    ApkReachabilityResult(
+                        ok = true,
+                        message = "Direct HTTP $code OK$sizeInfo"
+                    )
+                }
+                code == 405 -> {
+                    val rangeReq = Request.Builder().url(url).addHeader("Range", "bytes=0-0").get().build()
+                    client.newCall(rangeReq).execute().use { rangeResp ->
+                        val rCode = rangeResp.code
+                        if (rCode == 200 || rCode == 206) {
+                            ApkReachabilityResult(ok = true, message = "Direct HTTP $rCode OK")
+                        } else {
+                            ApkReachabilityResult(ok = false, message = "HTTP $rCode — APK link not ready.")
+                        }
                     }
-                    return@runCatching false to "HTTP $rCode — APK link not ready. Check GitHub Actions build."
+                }
+                code == 404 -> {
+                    ApkReachabilityResult(
+                        ok = false,
+                        message = "HTTP 404 Not Found — Push latest code to GitHub & wait for green tick."
+                    )
+                }
+                else -> {
+                    ApkReachabilityResult(ok = false, message = "HTTP $code (${resp.message})")
                 }
             }
-            if (code == 404) {
-                return@runCatching false to "HTTP 404 Not Found — Push latest code to GitHub & wait for APK build green tick to publish apk-dist branch."
-            }
-            false to "HTTP $code (${resp.message}) — Cannot download APK from this link."
         }
+
+        if (baseResult.ok == true && url.endsWith(".apk", ignoreCase = true)) {
+            val shaUrl = url.dropLast(4) + ".sha256"
+            val shaReq = Request.Builder().url(shaUrl).get().build()
+            val hostedSha = runCatching {
+                client.newCall(shaReq).execute().use { shaResp ->
+                    if (shaResp.isSuccessful) {
+                        shaResp.body?.string()
+                            ?.trim()
+                            ?.trimEnd('=')
+                            ?.takeIf { it.length in 40..64 && !it.contains(' ') }
+                    } else {
+                        null
+                    }
+                }
+            }.getOrNull()
+            return@runCatching if (hostedSha != null) {
+                baseResult.copy(hostedChecksum = hostedSha)
+            } else {
+                baseResult.copy(
+                    ok = null,
+                    message = "${baseResult.message} — Push latest code to GitHub once so kistguard-dpc.sha256 syncs with this APK."
+                )
+            }
+        }
+        baseResult
     }.getOrElse { ex ->
-        false to "Network error: ${ex.message ?: "Unable to reach APK server"}"
+        ApkReachabilityResult(
+            ok = false,
+            message = "Network error: ${ex.message ?: "Unable to reach APK server"}"
+        )
     }
 }
 

@@ -46,7 +46,11 @@ data class RetailerProfile(
     val dpcChecksumSha256: String = "",
     val defaultLockTitle: String = "EMI Payment Overdue — Device Locked",
     val defaultLockMessage: String = "Your monthly handset EMI installment is overdue. Please pay via UPI or contact your retailer to unlock this phone immediately.",
-    val frpAccountIds: String = ""
+    val frpAccountIds: String = "",
+    val wifiSsid: String = "",
+    val wifiPassword: String = "",
+    val wifiSecurityType: String = "WPA",
+    val useMobileData: Boolean = false
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("shopName", shopName)
@@ -59,6 +63,10 @@ data class RetailerProfile(
         put("defaultLockTitle", defaultLockTitle)
         put("defaultLockMessage", defaultLockMessage)
         put("frpAccountIds", frpAccountIds)
+        put("wifiSsid", wifiSsid)
+        put("wifiPassword", wifiPassword)
+        put("wifiSecurityType", wifiSecurityType)
+        put("useMobileData", useMobileData)
     }
 
     companion object {
@@ -88,7 +96,11 @@ data class RetailerProfile(
                     .ifBlank { "EMI Payment Overdue — Device Locked" },
                 defaultLockMessage = obj.optString("defaultLockMessage")
                     .ifBlank { "Your monthly handset EMI installment is overdue. Please pay via UPI or contact your retailer to unlock this phone immediately." },
-                frpAccountIds = obj.optString("frpAccountIds").trim()
+                frpAccountIds = obj.optString("frpAccountIds").trim(),
+                wifiSsid = obj.optString("wifiSsid").trim(),
+                wifiPassword = obj.optString("wifiPassword"),
+                wifiSecurityType = obj.optString("wifiSecurityType").ifBlank { "WPA" },
+                useMobileData = obj.optBoolean("useMobileData", false)
             )
         }
     }

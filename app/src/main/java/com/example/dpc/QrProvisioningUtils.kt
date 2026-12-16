@@ -35,16 +35,30 @@ object QrProvisioningUtils {
         return JSONObject().apply {
             put("android.app.extra.PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME", adminComponent)
             put("android.app.extra.PROVISIONING_DEVICE_ADMIN_PACKAGE_DOWNLOAD_LOCATION", profile.dpcApkUrl)
-            val checksum = profile.dpcChecksumSha256.trim()
+            val checksum = profile.dpcChecksumSha256.trim().trimEnd('=')
             if (checksum.isNotBlank() && !checksum.equals("Unavailable", ignoreCase = true)) {
                 put(
                     "android.app.extra.PROVISIONING_DEVICE_ADMIN_SIGNATURE_CHECKSUM",
                     checksum
                 )
             }
+            val ssid = profile.wifiSsid.trim()
+            if (ssid.isNotBlank()) {
+                put("android.app.extra.PROVISIONING_WIFI_SSID", ssid)
+                if (profile.wifiPassword.isNotBlank()) {
+                    put(
+                        "android.app.extra.PROVISIONING_WIFI_SECURITY_TYPE",
+                        profile.wifiSecurityType.ifBlank { "WPA" }
+                    )
+                    put("android.app.extra.PROVISIONING_WIFI_PASSWORD", profile.wifiPassword)
+                } else {
+                    put("android.app.extra.PROVISIONING_WIFI_SECURITY_TYPE", "NONE")
+                }
+            } else if (profile.useMobileData) {
+                put("android.app.extra.PROVISIONING_USE_MOBILE_DATA", true)
+            }
             put("android.app.extra.PROVISIONING_LEAVE_ALL_SYSTEM_APPS_ENABLED", true)
             put("android.app.extra.PROVISIONING_SKIP_ENCRYPTION", true)
-            put("android.app.extra.PROVISIONING_USE_MOBILE_DATA", true)
             put("android.app.extra.PROVISIONING_ADMIN_EXTRAS_BUNDLE", extras)
         }.toString()
     }

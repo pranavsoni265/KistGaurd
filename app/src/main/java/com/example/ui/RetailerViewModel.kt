@@ -394,6 +394,48 @@ class RetailerViewModel(
         return null
     }
 
+    fun updateQrProvisioningConfig(
+        apkUrl: String,
+        checksumSha256: String? = null,
+        wifiSsid: String? = null,
+        wifiPassword: String? = null,
+        useMobileData: Boolean? = null,
+        silent: Boolean = false
+    ): String? {
+        val trimmedUrl = apkUrl.trim()
+        if (!trimmedUrl.startsWith("https://")) {
+            return "APK download link must start with https://"
+        }
+        val current = _uiState.value.profile
+        val nextChecksum = checksumSha256?.trim()?.trimEnd('=')?.ifBlank { current.dpcChecksumSha256 }
+            ?: current.dpcChecksumSha256
+        val nextSsid = wifiSsid?.trim() ?: current.wifiSsid
+        val nextPass = wifiPassword ?: current.wifiPassword
+        val nextMobileData = useMobileData ?: current.useMobileData
+
+        val updated = current.copy(
+            dpcApkUrl = trimmedUrl,
+            dpcChecksumSha256 = nextChecksum,
+            wifiSsid = nextSsid,
+            wifiPassword = nextPass,
+            useMobileData = nextMobileData
+        )
+        viewModelScope.launch {
+            store.saveProfile(updated)
+            val uid = auth?.currentUser?.uid?.takeIf { it.isNotBlank() }
+            if (uid != null) {
+                syncProfileToCloud(
+                    uid,
+                    updated,
+                    successMsg = if (silent) "" else "QR Wi-Fi, URL & checksum updated."
+                )
+            } else if (!silent) {
+                _uiState.update { it.copy(bannerMessage = "QR Wi-Fi, URL & checksum updated.") }
+            }
+        }
+        return null
+    }
+
     private suspend fun syncProfileToCloud(
         uid: String,
         profile: RetailerProfile,

@@ -455,6 +455,7 @@ fun KistGuardApp(
                             onCreateDemoDevice = retailerViewModel::createQuickDemoDevice,
                             onRegisterDevice = retailerViewModel::registerDevice,
                             onUpdateApkDownloadUrl = retailerViewModel::updateApkDownloadUrl,
+                            onUpdateQrConfig = retailerViewModel::updateQrProvisioningConfig,
                             onIssueCommand = retailerViewModel::issuePolicyCommand,
                             onMarkEnrolled = retailerViewModel::markDeviceEnrolled,
                             onUpdateRestrictions = retailerViewModel::updateRestrictions,

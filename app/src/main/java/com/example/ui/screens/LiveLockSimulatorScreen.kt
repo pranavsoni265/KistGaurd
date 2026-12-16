@@ -581,6 +581,9 @@ fun RetailerShopSettingsScreen(
     var lockTitle by remember(profile.defaultLockTitle) { mutableStateOf(profile.defaultLockTitle) }
     var lockMessage by remember(profile.defaultLockMessage) { mutableStateOf(profile.defaultLockMessage) }
     var frpAccountIds by remember(profile.frpAccountIds) { mutableStateOf(profile.frpAccountIds) }
+    var wifiSsid by remember(profile.wifiSsid) { mutableStateOf(profile.wifiSsid) }
+    var wifiPassword by remember(profile.wifiPassword) { mutableStateOf(profile.wifiPassword) }
+    var useMobileData by remember(profile.useMobileData) { mutableStateOf(profile.useMobileData) }
     var frpError by remember { mutableStateOf<String?>(null) }
 
     Box(
@@ -721,6 +724,40 @@ fun RetailerShopSettingsScreen(
                             .testTag("retailer_frp_ids_input")
                     )
 
+                    OutlinedTextField(
+                        value = wifiSsid,
+                        onValueChange = { wifiSsid = it },
+                        label = { Text("QR Setup Wi-Fi Name / SSID (Optional)") },
+                        placeholder = { Text("Leave blank to pick Wi-Fi on customer phone") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = wifiPassword,
+                        onValueChange = { wifiPassword = it },
+                        label = { Text("QR Setup Wi-Fi Password (Optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Skip Wi-Fi & Use Mobile Data", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "Keep OFF unless customer phone has an active 4G/5G SIM (no Wi-Fi).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        androidx.compose.material3.Switch(
+                            checked = useMobileData,
+                            onCheckedChange = { useMobileData = it }
+                        )
+                    }
+
                     Button(
                         onClick = {
                             if (KistGuardValidators.hasInvalidFrpEntries(frpAccountIds)) {
@@ -737,10 +774,14 @@ fun RetailerShopSettingsScreen(
                                     upiId = upiId.trim(),
                                     dpcPackageName = dpcPkg.trim(),
                                     dpcApkUrl = dpcApkUrl.trim(),
-                                    dpcChecksumSha256 = dpcChecksum.trim(),
+                                    dpcChecksumSha256 = dpcChecksum.trim().trimEnd('='),
                                     defaultLockTitle = lockTitle.trim(),
                                     defaultLockMessage = lockMessage.trim(),
-                                    frpAccountIds = normalizedFrp
+                                    frpAccountIds = normalizedFrp,
+                                    wifiSsid = wifiSsid.trim(),
+                                    wifiPassword = wifiPassword,
+                                    wifiSecurityType = if (wifiPassword.isNotBlank()) "WPA" else "NONE",
+                                    useMobileData = useMobileData
                                 )
                             )
                         },

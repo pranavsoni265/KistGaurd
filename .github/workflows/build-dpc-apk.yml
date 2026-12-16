@@ -95,12 +95,13 @@ jobs:
         run: |
           TMP_DIR=$(mktemp -d)
           cp kistguard-dpc.apk "$TMP_DIR/kistguard-dpc.apk"
+          printf '%s' "${{ steps.signing.outputs.sha256 }}" > "$TMP_DIR/kistguard-dpc.sha256"
           cd "$TMP_DIR"
           git init -b apk-dist
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add kistguard-dpc.apk
-          git commit -m "Publish latest kistguard-dpc.apk"
+          git add kistguard-dpc.apk kistguard-dpc.sha256
+          git commit -m "Publish latest kistguard-dpc.apk and sha256"
           git push --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" apk-dist:apk-dist
 
       - name: Publish GitHub Release with direct APK download URL
