@@ -55,7 +55,14 @@ data class RetailerUiState(
     val isCloudSyncActive: Boolean get() = cloudAccount.isSignedIn
 
     val totalCount: Int get() = devices.size
-    val activeCount: Int get() = devices.count { it.policyStatus == PolicyStatus.ACTIVE }
+    val pendingCount: Int
+        get() = devices.count {
+            it.enrollmentStatus == EnrollmentStatus.PENDING && it.policyStatus != PolicyStatus.RELEASED
+        }
+    val activeCount: Int
+        get() = devices.count {
+            it.policyStatus == PolicyStatus.ACTIVE && it.enrollmentStatus == EnrollmentStatus.ENROLLED
+        }
     val warningCount: Int get() = devices.count { it.policyStatus == PolicyStatus.WARNING }
     val lockedCount: Int get() = devices.count { it.policyStatus == PolicyStatus.LOCKED }
     val releasedCount: Int get() = devices.count { it.policyStatus == PolicyStatus.RELEASED }
@@ -656,11 +663,6 @@ class RetailerViewModel(
         } else {
             current.copy(
                 policyStatus = newStatus,
-                enrollmentStatus = if (current.enrollmentStatus == EnrollmentStatus.PENDING) {
-                    EnrollmentStatus.ENROLLED
-                } else {
-                    current.enrollmentStatus
-                },
                 lockTitle = title,
                 lockMessage = msg,
                 commandVersion = current.commandVersion + 1,

@@ -35,16 +35,18 @@ object QrProvisioningUtils {
         return JSONObject().apply {
             put("android.app.extra.PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME", adminComponent)
             put("android.app.extra.PROVISIONING_DEVICE_ADMIN_PACKAGE_DOWNLOAD_LOCATION", profile.dpcApkUrl)
-            if (profile.dpcChecksumSha256.isNotBlank()) {
+            val checksum = profile.dpcChecksumSha256.trim()
+            if (checksum.isNotBlank() && !checksum.equals("Unavailable", ignoreCase = true)) {
                 put(
                     "android.app.extra.PROVISIONING_DEVICE_ADMIN_SIGNATURE_CHECKSUM",
-                    profile.dpcChecksumSha256
+                    checksum
                 )
             }
             put("android.app.extra.PROVISIONING_LEAVE_ALL_SYSTEM_APPS_ENABLED", true)
             put("android.app.extra.PROVISIONING_SKIP_ENCRYPTION", true)
+            put("android.app.extra.PROVISIONING_USE_MOBILE_DATA", true)
             put("android.app.extra.PROVISIONING_ADMIN_EXTRAS_BUNDLE", extras)
-        }.toString(2)
+        }.toString()
     }
 
     fun generateQrBitmap(content: String, sizePx: Int = 512): Bitmap? {

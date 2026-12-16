@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -73,6 +74,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -105,10 +107,16 @@ import com.example.ui.theme.Indigo600
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.Navy900
 import com.example.ui.theme.Teal600
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -415,43 +423,37 @@ private fun CloudSyncStatusBanner(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = accentColor,
-                        modifier = Modifier.size(22.dp)
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = accentColor,
+                    modifier = Modifier.size(22.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = when {
+                            uiState.isCloudSyncActive -> "Cloud Sync Active"
+                            !uiState.isFirebaseConfigured -> "Local Mode (Firebase Config Missing)"
+                            else -> "Connect Google Cloud Sync"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        color = accentColor
                     )
-                    Column {
-                        Text(
-                            text = when {
-                                uiState.isCloudSyncActive -> "Cloud Sync Active"
-                                !uiState.isFirebaseConfigured -> "Local Mode (Firebase Config Missing)"
-                                else -> "Connect Google Cloud Sync"
-                            },
-                            style = MaterialTheme.typography.labelLarge,
-                            color = accentColor
-                        )
-                        Text(
-                            text = when {
-                                uiState.isCloudSyncActive ->
-                                    "${uiState.cloudAccount.email.ifBlank { uiState.cloudAccount.displayName }} · Live across phones"
-                                !uiState.isFirebaseConfigured ->
-                                    "Build APK from AI Studio or add GOOGLE_SERVICES_JSON secret in GitHub for Cloud Sync"
-                                else ->
-                                    "1-tap Google Sign-In to control real customer phones"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    Text(
+                        text = when {
+                            uiState.isCloudSyncActive ->
+                                "${uiState.cloudAccount.email.ifBlank { uiState.cloudAccount.displayName }} · Live across phones"
+                            !uiState.isFirebaseConfigured ->
+                                "Export APK from AI Studio or add GOOGLE_SERVICES_JSON secret in GitHub for Cloud Sync."
+                            else ->
+                                "1-tap Google Sign-In to control real customer phones"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
 
                 if (uiState.isCloudBusy) {
@@ -466,33 +468,42 @@ private fun CloudSyncStatusBanner(
                         shape = RoundedCornerShape(10.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         modifier = Modifier
-                            .height(40.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("cloud_banner_sync_button")
                     ) {
                         Icon(Icons.Filled.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Sync", style = MaterialTheme.typography.labelMedium)
+                        Text("Sync", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                     }
-                } else {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Button(
-                            onClick = onGoogleSignIn,
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            modifier = Modifier
-                                .height(40.dp)
-                                .testTag("cloud_banner_google_signin_button")
-                        ) {
-                            Icon(Icons.Filled.CloudSync, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Google Sign-In", style = MaterialTheme.typography.labelMedium)
-                        }
-                        TextButton(
-                            onClick = onOpenCloudSettings,
-                            modifier = Modifier.height(40.dp)
-                        ) {
-                            Text("Setup", style = MaterialTheme.typography.labelMedium)
-                        }
+                }
+            }
+
+            if (!uiState.isCloudBusy && !uiState.isCloudSyncActive) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(
+                        onClick = onGoogleSignIn,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("cloud_banner_google_signin_button")
+                    ) {
+                        Icon(Icons.Filled.CloudSync, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Google Sign-In", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenCloudSettings,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text("Setup", style = MaterialTheme.typography.labelLarge, maxLines = 1)
                     }
                 }
             }
@@ -591,8 +602,8 @@ private fun PortfolioOverviewCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                StatPill("Pending", uiState.pendingCount.toString(), Color(0xFF818CF8), Modifier.weight(1f))
                 StatPill("Active", uiState.activeCount.toString(), Emerald400, Modifier.weight(1f))
-                StatPill("Reminder", uiState.warningCount.toString(), Color(0xFFFBBF24), Modifier.weight(1f))
                 StatPill("Locked", uiState.lockedCount.toString(), Color(0xFFF87171), Modifier.weight(1f))
                 StatPill("NOC", uiState.releasedCount.toString(), Color(0xFF2DD4BF), Modifier.weight(1f))
             }
@@ -604,27 +615,39 @@ private fun PortfolioOverviewCard(
                 Button(
                     onClick = onRegisterClick,
                     shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .height(46.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("hero_register_device_button")
                 ) {
-                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Register Phone")
+                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "Register Phone",
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
                 OutlinedButton(
                     onClick = onCreateDemoClick,
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .height(46.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("hero_demo_device_button")
                 ) {
-                    Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Demo Device")
+                    Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "Demo Device",
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
         }
@@ -639,11 +662,17 @@ private fun StatPill(label: String, value: String, color: Color, modifier: Modif
         modifier = modifier
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text(text = value, style = MaterialTheme.typography.titleMedium, color = color)
-            Text(text = label, style = MaterialTheme.typography.bodySmall, color = Color(0xFF94A3B8))
+            Text(text = value, style = MaterialTheme.typography.titleMedium, color = color, maxLines = 1)
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodySmall,
+                color = Color(0xFF94A3B8),
+                maxLines = 1,
+                softWrap = false
+            )
         }
     }
 }
@@ -657,11 +686,14 @@ private fun FinancedDeviceCard(
     onShowQr: () -> Unit,
     onOpenLiveDemo: () -> Unit
 ) {
-    val (statusColor, statusLabel) = when (device.policyStatus) {
-        PolicyStatus.ACTIVE -> Emerald600 to "ACTIVE"
-        PolicyStatus.WARNING -> Amber600 to "REMINDER"
-        PolicyStatus.LOCKED -> Crimson600 to "LOCKED"
-        PolicyStatus.RELEASED -> Teal600 to "NOC RELEASED"
+    val isPendingLink = device.enrollmentStatus == EnrollmentStatus.PENDING &&
+        device.policyStatus != PolicyStatus.RELEASED
+    val (statusColor, statusLabel) = when {
+        device.policyStatus == PolicyStatus.RELEASED -> Teal600 to "NOC RELEASED"
+        device.policyStatus == PolicyStatus.LOCKED -> Crimson600 to "LOCKED"
+        device.policyStatus == PolicyStatus.WARNING -> Amber600 to "REMINDER"
+        isPendingLink -> Indigo600 to "PENDING LINK"
+        else -> Emerald600 to "ACTIVE"
     }
 
     val progress = if (device.tenureMonths > 0) {
@@ -753,6 +785,28 @@ private fun FinancedDeviceCard(
                     style = MaterialTheme.typography.labelSmall,
                     fontFamily = JetBrainsMonoFamily,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = if (isPendingLink) Icons.Filled.QrCode2 else Icons.Filled.Verified,
+                    contentDescription = null,
+                    tint = if (isPendingLink) Indigo600 else statusColor,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = when {
+                        device.enrollmentStatus == EnrollmentStatus.RELEASED -> "NOC issued · Handset released"
+                        isPendingLink -> "Not linked to customer phone yet · Scan QR or enter Key in DPC"
+                        else -> "Linked to customer phone · DPC enrolled"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isPendingLink) Indigo600 else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
@@ -1234,10 +1288,15 @@ private fun ProvisioningQrDialog(
     onSaveApkUrl: (String) -> String?,
     onCopy: (String, String) -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     var apkUrlDraft by remember(profile.dpcApkUrl) { mutableStateOf(profile.dpcApkUrl) }
     var apkUrlError by remember { mutableStateOf<String?>(null) }
+    var isTestingLink by remember { mutableStateOf(false) }
+    var linkTestMessage by remember { mutableStateOf<String?>(null) }
+    var linkTestSuccess by remember { mutableStateOf<Boolean?>(null) }
     val isPlaceholderUrl = profile.dpcApkUrl.contains("kistguard.app", ignoreCase = true) ||
         !profile.dpcApkUrl.startsWith("https://")
+    val isRedirectProneGithubRelease = apkUrlDraft.trim().contains("/releases/download/", ignoreCase = true)
 
     val qrPayload = remember(profile, device) {
         QrProvisioningUtils.buildAndroidEnterpriseProvisioningJson(profile, device)
@@ -1286,7 +1345,22 @@ private fun ProvisioningQrDialog(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "Direct download mate niche tamara exported .apk ni real HTTPS URL (e.g. GitHub Release / Firebase Storage) save karo.",
+                            text = "Direct download mate niche tamara exported .apk ni real HTTPS URL save karo.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Amber600,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+
+                if (isRedirectProneGithubRelease) {
+                    Surface(
+                        color = Amber600.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Warning: GitHub Releases links redirect (302) karti he jisse Android Setup Wizard 10 min bad 'Couldn't download the admin app' error de sakta he. Direct raw.githubusercontent.com/.../apk-dist/kistguard-dpc.apk URL use karo.",
                             style = MaterialTheme.typography.bodySmall,
                             color = Amber600,
                             modifier = Modifier.padding(10.dp)
@@ -1299,6 +1373,8 @@ private fun ProvisioningQrDialog(
                     onValueChange = {
                         apkUrlDraft = it
                         apkUrlError = null
+                        linkTestMessage = null
+                        linkTestSuccess = null
                     },
                     label = { Text("Direct DPC APK HTTPS URL") },
                     singleLine = true,
@@ -1317,10 +1393,74 @@ private fun ProvisioningQrDialog(
                         onClick = { apkUrlError = onSaveApkUrl(apkUrlDraft) },
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                             .testTag("qr_save_apk_url_button")
                     ) {
                         Text("Update QR with APK URL")
                     }
+                }
+
+                OutlinedButton(
+                    enabled = !isTestingLink && apkUrlDraft.trim().startsWith("https://"),
+                    onClick = {
+                        val targetUrl = apkUrlDraft.trim()
+                        isTestingLink = true
+                        linkTestMessage = null
+                        linkTestSuccess = null
+                        scope.launch {
+                            val result = checkApkUrlReachability(targetUrl)
+                            linkTestSuccess = result.first
+                            linkTestMessage = result.second
+                            isTestingLink = false
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("qr_test_apk_url_button")
+                ) {
+                    if (isTestingLink) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Testing APK Link...")
+                    } else {
+                        Icon(Icons.Filled.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Test APK Link (Check HTTP 200)")
+                    }
+                }
+
+                linkTestMessage?.let { msg ->
+                    val statusTint = when (linkTestSuccess) {
+                        true -> Emerald600
+                        false -> Crimson600
+                        null -> Amber600
+                    }
+                    Surface(
+                        color = statusTint.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = statusTint,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Tip: Customer phone par QR install karne ke liye Retailer phone pe bhi wahi GitHub-built APK install rakho taaki SHA-256 signature checksum (${profile.dpcChecksumSha256.take(10).ifBlank { "auto" }}...) download hone wale APK se match kare.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(10.dp)
+                    )
                 }
 
                 CopyableCredentialRow(
@@ -1339,7 +1479,9 @@ private fun ProvisioningQrDialog(
 
                 OutlinedButton(
                     onClick = { onCopy("QR Provisioning JSON", qrPayload) },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                 ) {
                     Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
@@ -1348,11 +1490,55 @@ private fun ProvisioningQrDialog(
             }
         },
         confirmButton = {
-            Button(onClick = onDismiss) {
+            Button(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
                 Text("Done")
             }
         }
     )
+}
+
+private suspend fun checkApkUrlReachability(url: String): Pair<Boolean?, String> = withContext(Dispatchers.IO) {
+    runCatching {
+        val client = OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .build()
+
+        val headReq = Request.Builder().url(url).head().build()
+        client.newCall(headReq).execute().use { resp ->
+            val code = resp.code
+            if (code in 300..399) {
+                val loc = resp.header("Location").orEmpty()
+                return@runCatching null to "Redirect ($code) detected -> ${loc.take(60)}. Setup Wizard can stall on redirects. Use the direct apk-dist raw URL."
+            }
+            if (code == 200 || code == 206) {
+                val len = resp.header("Content-Length")?.toLongOrNull() ?: -1L
+                val sizeInfo = if (len > 0) String.format(Locale.US, " · %.1f MB", len / (1024.0 * 1024.0)) else ""
+                return@runCatching true to "Direct HTTP $code OK$sizeInfo (No redirect — ready for fast QR download)"
+            }
+            if (code == 405) {
+                val rangeReq = Request.Builder().url(url).addHeader("Range", "bytes=0-0").get().build()
+                client.newCall(rangeReq).execute().use { rangeResp ->
+                    val rCode = rangeResp.code
+                    if (rCode == 200 || rCode == 206) {
+                        return@runCatching true to "Direct HTTP $rCode OK (Ready for fast QR download)"
+                    }
+                    return@runCatching false to "HTTP $rCode — APK link not ready. Check GitHub Actions build."
+                }
+            }
+            if (code == 404) {
+                return@runCatching false to "HTTP 404 Not Found — Push latest code to GitHub & wait for APK build green tick to publish apk-dist branch."
+            }
+            false to "HTTP $code (${resp.message}) — Cannot download APK from this link."
+        }
+    }.getOrElse { ex ->
+        false to "Network error: ${ex.message ?: "Unable to reach APK server"}"
+    }
 }
 
 @Composable

@@ -91,6 +91,18 @@ jobs:
       - name: Stage APK artifact
         run: cp app/build/outputs/apk/debug/app-debug.apk kistguard-dpc.apk
 
+      - name: Publish direct HTTP 200 APK branch (no 302 redirect for Setup Wizard)
+        run: |
+          TMP_DIR=$(mktemp -d)
+          cp kistguard-dpc.apk "$TMP_DIR/kistguard-dpc.apk"
+          cd "$TMP_DIR"
+          git init -b apk-dist
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add kistguard-dpc.apk
+          git commit -m "Publish latest kistguard-dpc.apk"
+          git push --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" apk-dist:apk-dist
+
       - name: Publish GitHub Release with direct APK download URL
         uses: softprops/action-gh-release@v2
         with:
@@ -102,8 +114,9 @@ jobs:
           files: kistguard-dpc.apk
           body: |
             ### KistGuard Android DPC Direct QR Download
-            - **Direct DPC APK HTTPS URL:** `https://github.com/${{ github.repository }}/releases/download/latest-dpc/kistguard-dpc.apk`
+            - **Direct Setup Wizard URL (No 302 Redirect):** `https://raw.githubusercontent.com/${{ github.repository }}/apk-dist/kistguard-dpc.apk`
+            - **GitHub Release Download URL:** `https://github.com/${{ github.repository }}/releases/download/latest-dpc/kistguard-dpc.apk`
             - **APK SHA-256 Checksum (`dpcChecksumSha256`):** `${{ steps.signing.outputs.sha256 }}`
             - **Package Name (`dpcPackageName`):** `com.aistudio.kistguard.dpcxqm`
 
-            Paste the Direct DPC APK URL and SHA-256 Checksum into **Shop & QR** in the KistGuard app (or install this `kistguard-dpc.apk` on your retailer phone so the checksum is auto-detected).
+            Paste the Direct Setup Wizard URL and SHA-256 Checksum into **Shop & QR** in the KistGuard app (or install this `kistguard-dpc.apk` on your retailer phone so the checksum is auto-detected).

@@ -63,11 +63,15 @@ data class RetailerProfile(
 
     companion object {
         const val DEFAULT_DPC_APK_URL =
-            "https://github.com/pranavsoni265/KistGaurd/releases/download/latest-dpc/kistguard-dpc.apk"
+            "https://raw.githubusercontent.com/pranavsoni265/KistGaurd/apk-dist/kistguard-dpc.apk"
 
         fun fromJson(obj: JSONObject, fallbackPkg: String, fallbackChecksum: String): RetailerProfile {
             val savedApkUrl = obj.optString("dpcApkUrl").trim()
-            val resolvedApkUrl = if (savedApkUrl.isBlank() || savedApkUrl.contains("kistguard.app", ignoreCase = true)) {
+            val resolvedApkUrl = if (
+                savedApkUrl.isBlank() ||
+                savedApkUrl.contains("kistguard.app", ignoreCase = true) ||
+                savedApkUrl.contains("/releases/download/latest-dpc/kistguard-dpc.apk", ignoreCase = true)
+            ) {
                 DEFAULT_DPC_APK_URL
             } else {
                 savedApkUrl

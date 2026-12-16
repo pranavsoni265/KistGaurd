@@ -11,6 +11,7 @@ import com.example.data.RetailerGenerators
 import com.example.data.RetailerProfile
 import com.example.dpc.QrProvisioningUtils
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -159,5 +160,76 @@ class ExampleRobolectricTest {
         )
         assertEquals(false, vm.uiState.value.isFirebaseConfigured)
         assertEquals(false, vm.uiState.value.isCloudSyncActive)
+    }
+
+    @Test
+    fun `pendingCount and activeCount distinguish unlinked vs enrolled devices`() {
+        val pendingDevice = FinancedDeviceRecord(
+            id = "dev_pending",
+            activationKey = "KG-1111-2222",
+            policyToken = "tok_123456789012345678901234",
+            customerName = "Ajay",
+            customerPhone = "9876543210",
+            deviceBrand = "Vivo",
+            deviceModel = "V30",
+            imei1 = "356938035643809",
+            totalPrice = 20000.0,
+            downPayment = 5000.0,
+            loanAmount = 15000.0,
+            tenureMonths = 6,
+            monthlyEmi = 2500.0,
+            paidInstallments = 0,
+            remainingAmount = 15000.0,
+            nextDueDate = "2027-01-15",
+            policyStatus = PolicyStatus.ACTIVE,
+            enrollmentStatus = EnrollmentStatus.PENDING,
+            lockTitle = "Locked",
+            lockMessage = "Pay EMI"
+        )
+        val enrolledDevice = pendingDevice.copy(
+            id = "dev_enrolled",
+            enrollmentStatus = EnrollmentStatus.ENROLLED
+        )
+        val state = com.example.ui.RetailerUiState(devices = listOf(pendingDevice, enrolledDevice))
+        assertEquals(1, state.pendingCount)
+        assertEquals(1, state.activeCount)
+    }
+
+    @Test
+    fun `migrates redirect-prone GitHub Release APK URL to direct apk-dist raw URL`() {
+        val legacyJson = org.json.JSONObject().apply {
+            put("dpcApkUrl", "https://github.com/pranavsoni265/KistGaurd/releases/download/latest-dpc/kistguard-dpc.apk")
+            put("dpcChecksumSha256", "Unavailable")
+        }
+        val migrated = RetailerProfile.fromJson(legacyJson, "com.aistudio.kistguard.dpcxqm", "")
+        assertEquals(RetailerProfile.DEFAULT_DPC_APK_URL, migrated.dpcApkUrl)
+        assertTrue(migrated.dpcApkUrl.startsWith("https://raw.githubusercontent.com/"))
+
+        val device = FinancedDeviceRecord(
+            id = "dev_qr",
+            activationKey = "KG-3333-4444",
+            policyToken = "tok_abcdef1234567890abcdef1234",
+            customerName = "Vijay",
+            customerPhone = "9876543210",
+            deviceBrand = "Oppo",
+            deviceModel = "A79",
+            imei1 = "356938035643810",
+            totalPrice = 18000.0,
+            downPayment = 4000.0,
+            loanAmount = 14000.0,
+            tenureMonths = 7,
+            monthlyEmi = 2000.0,
+            paidInstallments = 0,
+            remainingAmount = 14000.0,
+            nextDueDate = "2027-01-15",
+            policyStatus = PolicyStatus.ACTIVE,
+            enrollmentStatus = EnrollmentStatus.PENDING,
+            lockTitle = "Locked",
+            lockMessage = "Pay EMI"
+        )
+        val qrJson = QrProvisioningUtils.buildAndroidEnterpriseProvisioningJson(migrated, device)
+        val parsedObj = org.json.JSONObject(qrJson)
+        assertFalse(parsedObj.has("android.app.extra.PROVISIONING_DEVICE_ADMIN_SIGNATURE_CHECKSUM"))
+        assertTrue(parsedObj.getBoolean("android.app.extra.PROVISIONING_USE_MOBILE_DATA"))
     }
 }

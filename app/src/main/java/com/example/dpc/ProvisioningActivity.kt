@@ -30,7 +30,14 @@ class ProvisioningActivity : Activity() {
         val extras: PersistableBundle? =
             intent?.getParcelableExtra(DevicePolicyManager.EXTRA_PROVISIONING_ADMIN_EXTRAS_BUNDLE)
 
-        saveProvisioningExtrasIfPresent(extras, sourceAction = action)
+        val syncAfterSave = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            action == DevicePolicyManager.ACTION_ADMIN_POLICY_COMPLIANCE
+
+        saveProvisioningExtrasIfPresent(
+            extras = extras,
+            sourceAction = action,
+            runInitialSync = syncAfterSave
+        )
 
         when {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
@@ -48,13 +55,14 @@ class ProvisioningActivity : Activity() {
                 finish()
             }
 
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
-                action == DevicePolicyManager.ACTION_ADMIN_POLICY_COMPLIANCE -> {
+            syncAfterSave -> {
                 PolicySyncJobService.schedulePeriodicSync(applicationContext)
                 OfflineLockCheckJobService.scheduleOfflineWatchdog(applicationContext)
-                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-                    runCatching {
-                        PolicySyncCoordinator(applicationContext).syncNow(launchLockIfNeeded = false)
+                if (extras == null) {
+                    CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                        runCatching {
+                            PolicySyncCoordinator(applicationContext).syncNow(launchLockIfNeeded = false)
+                        }
                     }
                 }
                 setResult(RESULT_OK)
@@ -70,7 +78,8 @@ class ProvisioningActivity : Activity() {
 
     private fun saveProvisioningExtrasIfPresent(
         extras: PersistableBundle?,
-        sourceAction: String
+        sourceAction: String,
+        runInitialSync: Boolean
     ) {
         if (extras == null) return
         val token = extras.getString("policyToken")
@@ -101,6 +110,11 @@ class ProvisioningActivity : Activity() {
                 eventType = "QR_PROVISIONED",
                 summary = "Setup Wizard provisioned Device Owner ($sourceAction)."
             )
+            if (runInitialSync) {
+                runCatching {
+                    PolicySyncCoordinator(applicationContext).syncNow(launchLockIfNeeded = false)
+                }
+            }
         }
     }
 }
