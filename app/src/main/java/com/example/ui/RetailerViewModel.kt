@@ -5,6 +5,7 @@ import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.CloudAccountState
+import com.example.data.DeviceHeartbeatRecord
 import com.example.data.EmiPaymentRecord
 import com.example.data.EnrollmentStatus
 import com.example.data.FinancedDeviceRecord
@@ -15,7 +16,10 @@ import com.example.data.RetailerDeviceCommandRecord
 import com.example.data.RetailerFirestoreRepository
 import com.example.data.RetailerGenerators
 import com.example.data.RetailerProfile
+import com.example.data.RetailerSecurityConfig
 import com.example.data.RetailerStore
+import com.example.data.SecurityPinHelper
+import com.example.data.extractGoogleSubjectId
 import com.example.data.signOutGoogleAndFirebase
 import com.example.dpc.KistGuardNotificationHelper
 import com.example.dpc.KistGuardPolicyEnforcer
@@ -24,11 +28,13 @@ import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -36,6 +42,13 @@ enum class AppMode {
     RETAILER,
     CUSTOMER_DPC
 }
+
+data class DeviceTamperAlert(
+    val device: FinancedDeviceRecord,
+    val reason: String,
+    val isCriticalMissing: Boolean,
+    val lastSeenMillis: Long
+)
 
 data class RetailerUiState(
     val profile: RetailerProfile = RetailerProfile(),
@@ -47,7 +60,12 @@ data class RetailerUiState(
     val cloudAccount: CloudAccountState = CloudAccountState(),
     val isFirebaseConfigured: Boolean = true,
     val isCloudBusy: Boolean = false,
-    val cloudError: String? = null
+    val cloudError: String? = null,
+    val heartbeatsByToken: Map<String, DeviceHeartbeatRecord> = emptyMap(),
+    val tamperAlerts: List<DeviceTamperAlert> = emptyList(),
+    val signedInGoogleFrpId: String? = null,
+    val securityConfig: RetailerSecurityConfig = RetailerSecurityConfig(),
+    val isConsoleUnlocked: Boolean = true
 ) {
     val selectedDevice: FinancedDeviceRecord?
         get() = devices.firstOrNull { it.id == selectedDeviceId } ?: devices.firstOrNull()
@@ -64,7 +82,10 @@ data class RetailerUiState(
             it.policyStatus == PolicyStatus.ACTIVE && it.enrollmentStatus == EnrollmentStatus.ENROLLED
         }
     val warningCount: Int get() = devices.count { it.policyStatus == PolicyStatus.WARNING }
-    val lockedCount: Int get() = devices.count { it.policyStatus == PolicyStatus.LOCKED }
+    val lockedCount: Int
+        get() = devices.count {
+            it.policyStatus == PolicyStatus.LOCKED && it.enrollmentStatus != EnrollmentStatus.PENDING
+        }
     val releasedCount: Int get() = devices.count { it.policyStatus == PolicyStatus.RELEASED }
     val totalPendingPortfolio: Double get() = devices.sumOf { it.remainingAmount }
 }
@@ -98,6 +119,8 @@ class RetailerViewModel(
     private var activeUserId: String? = null
     private var devicesObserverJob: Job? = null
     private var profileSyncedForUid: String? = null
+    private var sessionPinUnlocked = false
+    private val notifiedTamperDeviceIds = mutableSetOf<String>()
 
     private val authStateListener = FirebaseAuth.AuthStateListener { firebaseAuth ->
         handleAuthStateChanged(firebaseAuth.currentUser)
@@ -111,6 +134,8 @@ class RetailerViewModel(
                 } else {
                     AppMode.RETAILER
                 }
+                val sec = stored.securityConfig
+                val consoleUnlocked = !sec.hasPin || !sec.lockOnAppOpen || sessionPinUnlocked
                 _uiState.update { current ->
                     val resolvedSelected = current.selectedDeviceId
                         ?.takeIf { id -> stored.devices.any { it.id == id } }
@@ -118,8 +143,20 @@ class RetailerViewModel(
                     current.copy(
                         profile = stored.profile,
                         devices = stored.devices,
-                        selectedDeviceId = resolvedSelected
+                        selectedDeviceId = resolvedSelected,
+                        securityConfig = sec,
+                        isConsoleUnlocked = consoleUnlocked,
+                        tamperAlerts = evaluateTamperAlerts(stored.devices, current.heartbeatsByToken)
                     )
+                }
+            }
+        }
+        viewModelScope.launch {
+            while (isActive) {
+                delay(25_000L)
+                val current = _uiState.value
+                if (auth?.currentUser != null && current.devices.isNotEmpty()) {
+                    refreshHeartbeatsForDevices(current.devices)
                 }
             }
         }
@@ -148,7 +185,22 @@ class RetailerViewModel(
         }
 
         val account = user.toAccountState(synced = profileSyncedForUid == user.uid)
-        _uiState.update { it.copy(cloudAccount = account, cloudError = null) }
+        val autoFrpId = extractGoogleSubjectId(user)
+        _uiState.update {
+            it.copy(
+                cloudAccount = account,
+                cloudError = null,
+                signedInGoogleFrpId = autoFrpId
+            )
+        }
+        if (!autoFrpId.isNullOrBlank() && _uiState.value.profile.frpAccountIds.isBlank()) {
+            viewModelScope.launch {
+                val currentProfile = store.getCurrentState().profile
+                if (currentProfile.frpAccountIds.isBlank()) {
+                    store.saveProfile(currentProfile.copy(frpAccountIds = autoFrpId))
+                }
+            }
+        }
 
         if (activeUserId != user.uid || devicesObserverJob == null) {
             activeUserId = user.uid
@@ -195,7 +247,177 @@ class RetailerViewModel(
                     if (merged.isNotEmpty() || _uiState.value.cloudAccount.profileSyncedToCloud) {
                         store.saveDevices(merged)
                     }
+                    refreshHeartbeatsForDevices(merged)
                 }
+        }
+    }
+
+    private fun refreshHeartbeatsForDevices(devices: List<FinancedDeviceRecord>) {
+        if (devices.isEmpty() || auth?.currentUser == null) return
+        viewModelScope.launch {
+            val heartbeats = repository.fetchHeartbeatsForTokens(devices.map { it.policyToken })
+            val alerts = evaluateTamperAlerts(devices, heartbeats)
+            _uiState.update {
+                it.copy(
+                    heartbeatsByToken = heartbeats,
+                    tamperAlerts = alerts
+                )
+            }
+            alerts.filter { it.isCriticalMissing }.forEach { alert ->
+                if (notifiedTamperDeviceIds.add(alert.device.id)) {
+                    notificationHelper.showTamperAlertNotification(alert.device, alert.reason)
+                }
+            }
+            devices.forEach { dev ->
+                val hb = heartbeats[dev.policyToken]
+                if (hb != null &&
+                    (hb.isDeviceOwner || hb.isDeviceAdmin) &&
+                    dev.enrollmentStatus == EnrollmentStatus.PENDING
+                ) {
+                    markDeviceEnrolled(dev.id)
+                }
+            }
+        }
+    }
+
+    private fun evaluateTamperAlerts(
+        devices: List<FinancedDeviceRecord>,
+        heartbeats: Map<String, DeviceHeartbeatRecord>,
+        nowMillis: Long = System.currentTimeMillis()
+    ): List<DeviceTamperAlert> {
+        return devices.mapNotNull { dev ->
+            if (dev.enrollmentStatus != EnrollmentStatus.ENROLLED || dev.policyStatus == PolicyStatus.RELEASED) {
+                return@mapNotNull null
+            }
+            val isDemo = dev.commands.any { it.message.contains("(Demo)", ignoreCase = true) }
+            val hb = heartbeats[dev.policyToken]
+            when {
+                hb != null && !hb.isDeviceOwner && !hb.isDeviceAdmin -> DeviceTamperAlert(
+                    device = dev,
+                    reason = "DPC lost Device Owner/Admin privileges — possible tamper or reinstall.",
+                    isCriticalMissing = true,
+                    lastSeenMillis = hb.lastSeenAtMillis
+                )
+                hb != null && (nowMillis - hb.lastSeenAtMillis) > 12L * 3_600_000L -> {
+                    val hoursAgo = ((nowMillis - hb.lastSeenAtMillis) / 3_600_000L).coerceAtLeast(12L)
+                    DeviceTamperAlert(
+                        device = dev,
+                        reason = "No DPC check-in for ${hoursAgo}h — phone offline or hard-reset via Recovery buttons.",
+                        isCriticalMissing = true,
+                        lastSeenMillis = hb.lastSeenAtMillis
+                    )
+                }
+                hb == null && !isDemo && auth?.currentUser != null &&
+                    (nowMillis - dev.updatedAtMillis) > 30L * 60_000L -> DeviceTamperAlert(
+                    device = dev,
+                    reason = "Key is Enrolled but no live DPC heartbeat found — check handset or hard reset.",
+                    isCriticalMissing = true,
+                    lastSeenMillis = 0L
+                )
+                else -> null
+            }
+        }
+    }
+
+    fun refreshTelemetryNow() {
+        val current = _uiState.value.devices
+        if (current.isNotEmpty()) {
+            refreshHeartbeatsForDevices(current)
+        }
+    }
+
+    // --- Retailer Console Security PIN Management ---
+
+    fun unlockConsoleWithPin(pin: String): Boolean {
+        val sec = _uiState.value.securityConfig
+        if (!sec.hasPin) {
+            sessionPinUnlocked = true
+            _uiState.update { it.copy(isConsoleUnlocked = true) }
+            return true
+        }
+        val ok = SecurityPinHelper.verifyPin(pin, sec.pinSalt, sec.pinHash)
+        if (ok) {
+            sessionPinUnlocked = true
+            _uiState.update { it.copy(isConsoleUnlocked = true) }
+        }
+        return ok
+    }
+
+    fun unlockConsoleWithDeviceCredential() {
+        sessionPinUnlocked = true
+        _uiState.update { it.copy(isConsoleUnlocked = true) }
+    }
+
+    fun lockConsoleNow() {
+        if (!_uiState.value.securityConfig.hasPin) return
+        sessionPinUnlocked = false
+        _uiState.update { it.copy(isConsoleUnlocked = false) }
+    }
+
+    fun verifySensitiveActionPin(pin: String): Boolean {
+        val sec = _uiState.value.securityConfig
+        if (!sec.hasPin || !sec.requirePinForSensitiveActions) return true
+        return SecurityPinHelper.verifyPin(pin, sec.pinSalt, sec.pinHash)
+    }
+
+    fun saveSecurityPin(
+        newPin: String,
+        lockOnAppOpen: Boolean,
+        requirePinForActions: Boolean
+    ): String? {
+        if (!SecurityPinHelper.isValidPin(newPin)) {
+            return "Security PIN must be 4 to 6 digits."
+        }
+        val (salt, hash) = SecurityPinHelper.createPinCredentials(newPin)
+        val updated = RetailerSecurityConfig(
+            pinHash = hash,
+            pinSalt = salt,
+            lockOnAppOpen = lockOnAppOpen,
+            requirePinForSensitiveActions = requirePinForActions
+        )
+        sessionPinUnlocked = true
+        viewModelScope.launch {
+            store.saveSecurityConfig(updated)
+            _uiState.update {
+                it.copy(
+                    securityConfig = updated,
+                    isConsoleUnlocked = true,
+                    bannerMessage = "Retailer Security PIN enabled."
+                )
+            }
+        }
+        return null
+    }
+
+    fun updateSecurityToggles(lockOnAppOpen: Boolean, requirePinForActions: Boolean) {
+        val current = _uiState.value.securityConfig
+        if (!current.hasPin) return
+        val updated = current.copy(
+            lockOnAppOpen = lockOnAppOpen,
+            requirePinForSensitiveActions = requirePinForActions
+        )
+        viewModelScope.launch {
+            store.saveSecurityConfig(updated)
+            _uiState.update {
+                it.copy(
+                    securityConfig = updated,
+                    bannerMessage = "Retailer security preferences updated."
+                )
+            }
+        }
+    }
+
+    fun clearSecurityPin() {
+        sessionPinUnlocked = true
+        viewModelScope.launch {
+            store.saveSecurityConfig(RetailerSecurityConfig())
+            _uiState.update {
+                it.copy(
+                    securityConfig = RetailerSecurityConfig(),
+                    isConsoleUnlocked = true,
+                    bannerMessage = "Retailer Security PIN removed."
+                )
+            }
         }
     }
 
@@ -304,8 +526,16 @@ class RetailerViewModel(
                             return
                         }
                 } else {
+                    val localProfile = _uiState.value.profile
+                    val resolvedFrp = localProfile.frpAccountIds.ifBlank {
+                        _uiState.value.signedInGoogleFrpId.orEmpty()
+                    }
                     val mergedProfile = remoteProfile.copy(
-                        frpAccountIds = _uiState.value.profile.frpAccountIds
+                        frpAccountIds = resolvedFrp,
+                        wifiSsid = localProfile.wifiSsid,
+                        wifiPassword = localProfile.wifiPassword,
+                        wifiSecurityType = localProfile.wifiSecurityType,
+                        useMobileData = localProfile.useMobileData
                     )
                     store.saveProfile(mergedProfile)
                 }
@@ -330,6 +560,7 @@ class RetailerViewModel(
                 if (remoteDevices.isNotEmpty()) {
                     store.saveDevices(remoteDevices)
                 }
+                refreshHeartbeatsForDevices(remoteDevices)
                 _uiState.update {
                     it.copy(
                         isCloudBusy = false,
@@ -547,10 +778,10 @@ class RetailerViewModel(
             paidInstallments = 0,
             remainingAmount = loanAmount,
             nextDueDate = cleanDate,
-            policyStatus = PolicyStatus.ACTIVE,
+            policyStatus = PolicyStatus.LOCKED,
             enrollmentStatus = EnrollmentStatus.PENDING,
-            lockTitle = profile.defaultLockTitle,
-            lockMessage = profile.defaultLockMessage,
+            lockTitle = "KistGuard Verification Lock",
+            lockMessage = "DPC installed & secured! Ask ${profile.shopName} to tap Unlock & Activate on the Retailer app to verify and turn your key ACTIVE.",
             commandVersion = 1,
             createdAtMillis = now,
             updatedAtMillis = now,
@@ -558,7 +789,7 @@ class RetailerViewModel(
                 RetailerDeviceCommandRecord(
                     id = RetailerGenerators.generateId("cmd"),
                     commandType = RetailerCommandType.ENROLL_KEY_CREATED,
-                    message = "Generated Activation Key $key & Provisioning QR.",
+                    message = "Generated Activation Key $key & QR (auto-locks on install until unlocked).",
                     issuedAtMillis = now
                 )
             )
@@ -673,10 +904,21 @@ class RetailerViewModel(
             PolicyStatus.ACTIVE -> "Device Active"
             PolicyStatus.RELEASED -> "NOC Released"
         }
+        val activatedFromPending = newStatus == PolicyStatus.ACTIVE &&
+            current.enrollmentStatus == EnrollmentStatus.PENDING
+        val resolvedEnrollment = when {
+            newStatus == PolicyStatus.RELEASED -> EnrollmentStatus.RELEASED
+            activatedFromPending -> EnrollmentStatus.ENROLLED
+            else -> current.enrollmentStatus
+        }
         val msg = customMessage?.trim()?.takeIf { it.isNotEmpty() } ?: when (newStatus) {
             PolicyStatus.LOCKED -> _uiState.value.profile.defaultLockMessage
             PolicyStatus.WARNING -> "Your EMI of ₹${current.monthlyEmi.toInt()} is due on ${current.nextDueDate}. Please pay on time to avoid device lock."
-            PolicyStatus.ACTIVE -> "Payment confirmed. Full device access restored."
+            PolicyStatus.ACTIVE -> if (activatedFromPending) {
+                "Device unlocked & verified — Activation Key is now ACTIVE."
+            } else {
+                "Payment confirmed. Full device access restored."
+            }
             PolicyStatus.RELEASED -> "Loan completed! NOC issued and all DPC restrictions cleared."
         }
         val cmdRecord = RetailerDeviceCommandRecord(
@@ -705,6 +947,7 @@ class RetailerViewModel(
         } else {
             current.copy(
                 policyStatus = newStatus,
+                enrollmentStatus = resolvedEnrollment,
                 lockTitle = title,
                 lockMessage = msg,
                 commandVersion = current.commandVersion + 1,
@@ -871,25 +1114,33 @@ class RetailerViewModel(
         return null
     }
 
-    fun deleteReleasedDevice(deviceId: String) {
+    fun deleteDevice(deviceId: String) {
         val target = _uiState.value.devices.firstOrNull { it.id == deviceId } ?: return
         val updated = _uiState.value.devices.filterNot { it.id == deviceId }
+        notifiedTamperDeviceIds.remove(deviceId)
         viewModelScope.launch {
             store.saveDevices(updated)
-            _uiState.update {
-                it.copy(
+            _uiState.update { state ->
+                val remainingHeartbeats = state.heartbeatsByToken - target.policyToken
+                state.copy(
                     selectedDeviceId = updated.firstOrNull()?.id,
-                    bannerMessage = "Removed device record."
+                    heartbeatsByToken = remainingHeartbeats,
+                    tamperAlerts = evaluateTamperAlerts(updated, remainingHeartbeats),
+                    bannerMessage = "Deleted ${target.customerName} (${target.activationKey})."
                 )
             }
-            if (auth?.currentUser?.uid?.isNotBlank() == true && target.policyStatus == PolicyStatus.RELEASED) {
+            if (auth?.currentUser?.uid?.isNotBlank() == true) {
                 runCloudMutation(
-                    successBanner = "Removed NOC record from Cloud."
+                    successBanner = "Deleted ${target.customerName} from Cloud."
                 ) {
-                    repository.deleteReleasedDeviceAtomic(target)
+                    repository.deleteDeviceAtomic(target)
                 }
             }
         }
+    }
+
+    fun deleteReleasedDevice(deviceId: String) {
+        deleteDevice(deviceId)
     }
 
     fun clearBanner() {

@@ -70,6 +70,12 @@ class ExampleUnitTest {
         assertFalse(OfflineUnlockCodec.verifyOfflineUnlockCode(token, key, 3, unlockPinToday, now))
         assertFalse(OfflineUnlockCodec.verifyOfflineUnlockCode(token, key, 2, lockPinToday, now))
 
+        // Forward version tolerance when customer phone has no SIM/Wi-Fi and stays on older cached version
+        val forwardUnlockPin = OfflineUnlockCodec.generateOfflineUnlockCode(token, key, 5, today)
+        val forwardLockPin = OfflineUnlockCodec.generateOfflineLockCode(token, key, 5, today)
+        assertTrue(OfflineUnlockCodec.verifyOfflineUnlockCode(token, key, 1, forwardUnlockPin, now))
+        assertTrue(OfflineUnlockCodec.verifyOfflineLockCode(token, key, 1, forwardLockPin, now))
+
         assertTrue(OfflineUnlockCodec.verifyOfflineLockCode(token, key, 2, lockPinToday, now))
         assertFalse(OfflineUnlockCodec.verifyOfflineLockCode(token, key, 2, unlockPinToday, now))
 

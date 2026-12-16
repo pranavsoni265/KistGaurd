@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -568,7 +569,11 @@ fun RetailerShopSettingsScreen(
     onCopyMessage: (String) -> Unit,
     onGoogleSignIn: () -> Unit,
     onSyncCloudNow: () -> Unit,
-    onSignOutCloud: () -> Unit
+    onSignOutCloud: () -> Unit,
+    onSaveSecurityPin: (newPin: String, lockOnAppOpen: Boolean, requirePinForActions: Boolean) -> String? = { _, _, _ -> null },
+    onUpdateSecurityToggles: (lockOnAppOpen: Boolean, requirePinForActions: Boolean) -> Unit = { _, _ -> },
+    onClearSecurityPin: () -> Unit = {},
+    onLockConsoleNow: () -> Unit = {}
 ) {
     val profile = uiState.profile
     var shopName by remember(profile.shopName) { mutableStateOf(profile.shopName) }
@@ -605,6 +610,14 @@ fun RetailerShopSettingsScreen(
                 onGoogleSignIn = onGoogleSignIn,
                 onSyncCloudNow = onSyncCloudNow,
                 onSignOutCloud = onSignOutCloud
+            )
+
+            RetailerSecurityPinCard(
+                uiState = uiState,
+                onSaveSecurityPin = onSaveSecurityPin,
+                onUpdateSecurityToggles = onUpdateSecurityToggles,
+                onClearSecurityPin = onClearSecurityPin,
+                onLockConsoleNow = onLockConsoleNow
             )
 
             Card(
@@ -723,6 +736,54 @@ fun RetailerShopSettingsScreen(
                             .fillMaxWidth()
                             .testTag("retailer_frp_ids_input")
                     )
+                    uiState.signedInGoogleFrpId?.let { googleSubId ->
+                        val parsedExisting = KistGuardValidators.parseFrpAccountIds(frpAccountIds)
+                        if (googleSubId in parsedExisting) {
+                            Surface(
+                                color = Emerald600.copy(alpha = 0.12f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Verified,
+                                        contentDescription = null,
+                                        tint = Emerald600,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Auto-synced with your signed-in Google FRP ID ($googleSubId)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Emerald600
+                                    )
+                                }
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = {
+                                    val merged = (parsedExisting + googleSubId).distinct()
+                                    frpAccountIds = merged.joinToString(",")
+                                    frpError = null
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("use_signed_in_google_frp_button")
+                            ) {
+                                Icon(Icons.Filled.Shield, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Use Signed-In Google ID ($googleSubId)",
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                        }
+                    }
 
                     OutlinedTextField(
                         value = wifiSsid,
@@ -944,5 +1005,201 @@ private fun FirebaseCloudAccountCard(
         }
     }
 }
+
+@Composable
+private fun RetailerSecurityPinCard(
+    uiState: RetailerUiState,
+    onSaveSecurityPin: (newPin: String, lockOnAppOpen: Boolean, requirePinForActions: Boolean) -> String?,
+    onUpdateSecurityToggles: (lockOnAppOpen: Boolean, requirePinForActions: Boolean) -> Unit,
+    onClearSecurityPin: () -> Unit,
+    onLockConsoleNow: () -> Unit
+) {
+    val sec = uiState.securityConfig
+    var pinDraft by rememberSaveable { mutableStateOf("") }
+    var showPin by rememberSaveable { mutableStateOf(false) }
+    var lockOnOpen by remember(sec.lockOnAppOpen, sec.hasPin) {
+        mutableStateOf(if (sec.hasPin) sec.lockOnAppOpen else true)
+    }
+    var requireForActions by remember(sec.requirePinForSensitiveActions, sec.hasPin) {
+        mutableStateOf(if (sec.hasPin) sec.requirePinForSensitiveActions else true)
+    }
+    var pinError by remember { mutableStateOf<String?>(null) }
+
+    val borderColor = if (sec.hasPin) {
+        Emerald600.copy(alpha = 0.45f)
+    } else {
+        MaterialTheme.colorScheme.outlineVariant
+    }
+
+    Card(
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.5.dp, borderColor, RoundedCornerShape(22.dp))
+            .testTag("retailer_security_pin_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = if (sec.hasPin) Icons.Filled.Lock else Icons.Filled.Shield,
+                    contentDescription = "Retailer security lock",
+                    tint = if (sec.hasPin) Emerald600 else MaterialTheme.colorScheme.primary
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (sec.hasPin) "Retailer App Security PIN Active" else "Retailer App Security PIN Lock",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        text = if (sec.hasPin) {
+                            "Console is protected with a salted 4–6 digit PIN & phone fingerprint/screen lock."
+                        } else {
+                            "Set a 4–6 digit PIN to lock this shop console on launch and guard NOC / customer deletion."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = pinDraft,
+                onValueChange = {
+                    pinDraft = it.filter(Char::isDigit).take(6)
+                    pinError = null
+                },
+                label = {
+                    Text(if (sec.hasPin) "New 4–6 Digit Security PIN (Change)" else "Set 4–6 Digit Security PIN")
+                },
+                visualTransformation = if (showPin) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = { showPin = !showPin }) {
+                        Icon(
+                            imageVector = if (showPin) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                            contentDescription = if (showPin) "Hide PIN" else "Show PIN"
+                        )
+                    }
+                },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                singleLine = true,
+                isError = pinError != null,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("retailer_security_pin_input")
+            )
+
+            pinError?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Require PIN on App Open", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Locks Retailer Console until PIN or phone fingerprint is verified.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                androidx.compose.material3.Switch(
+                    checked = lockOnOpen,
+                    onCheckedChange = { checked ->
+                        lockOnOpen = checked
+                        if (sec.hasPin) {
+                            onUpdateSecurityToggles(checked, requireForActions)
+                        }
+                    }
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Require PIN for Unlock / NOC / Delete", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Prevents unauthorized NOC release or deleting customer records.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                androidx.compose.material3.Switch(
+                    checked = requireForActions,
+                    onCheckedChange = { checked ->
+                        requireForActions = checked
+                        if (sec.hasPin) {
+                            onUpdateSecurityToggles(lockOnOpen, checked)
+                        }
+                    }
+                )
+            }
+
+            Button(
+                onClick = {
+                    val err = onSaveSecurityPin(pinDraft, lockOnOpen, requireForActions)
+                    if (err != null) {
+                        pinError = err
+                    } else {
+                        pinDraft = ""
+                        pinError = null
+                    }
+                },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("save_security_pin_button")
+            ) {
+                Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(if (sec.hasPin) "Update Security PIN" else "Enable Security PIN")
+            }
+
+            if (sec.hasPin) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onLockConsoleNow,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("lock_console_now_button")
+                    ) {
+                        Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Lock Console Now", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onClearSecurityPin,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Crimson600),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("remove_security_pin_button")
+                    ) {
+                        Text("Remove PIN", maxLines = 1)
+                    }
+                }
+            }
+        }
+    }
+}
+
 
 

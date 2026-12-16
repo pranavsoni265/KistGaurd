@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.UserManager
+import android.provider.Settings
 import android.util.Base64
 import com.example.data.DevicePolicy
 import com.example.data.PolicyStatus
@@ -117,6 +118,48 @@ class KistGuardPolicyEnforcer(private val context: Context) {
                         UserManager.DISALLOW_APPS_CONTROL,
                         policy.disableUninstall
                     )
+                    applyRestriction(
+                        manager,
+                        UserManager.DISALLOW_CONFIG_DATE_TIME,
+                        policy.disableFactoryReset || policy.disableUninstall
+                    )
+                    applyRestriction(
+                        manager,
+                        UserManager.DISALLOW_ADD_USER,
+                        policy.disableUninstall
+                    )
+                    applyRestriction(
+                        manager,
+                        UserManager.DISALLOW_REMOVE_USER,
+                        policy.disableUninstall
+                    )
+                    applyRestriction(
+                        manager,
+                        UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA,
+                        policy.disableUsbTransfer
+                    )
+                    applyRestriction(
+                        manager,
+                        UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES,
+                        policy.disableUninstall
+                    )
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        applyRestriction(
+                            manager,
+                            UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY,
+                            policy.disableUninstall
+                        )
+                    }
+                    applyRestriction(
+                        manager,
+                        UserManager.DISALLOW_CONFIG_CREDENTIALS,
+                        policy.disableUninstall || policy.disableFactoryReset
+                    )
+                    if (policy.disableUsbTransfer) {
+                        runCatching {
+                            manager.setGlobalSetting(adminComponent, Settings.Global.ADB_ENABLED, "0")
+                        }
+                    }
                     runCatching {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                             manager.setAutoTimeEnabled(adminComponent, true)
@@ -137,6 +180,11 @@ class KistGuardPolicyEnforcer(private val context: Context) {
                     }
 
                     if (policy.policyStatus == PolicyStatus.LOCKED) {
+                        applyRestriction(manager, UserManager.DISALLOW_CREATE_WINDOWS, true)
+                        applyRestriction(manager, UserManager.DISALLOW_MODIFY_ACCOUNTS, true)
+                        runCatching {
+                            manager.setStatusBarDisabled(adminComponent, true)
+                        }
                         runCatching {
                             manager.setLockTaskPackages(
                                 adminComponent,
@@ -150,6 +198,11 @@ class KistGuardPolicyEnforcer(private val context: Context) {
                             }
                         }
                     } else {
+                        applyRestriction(manager, UserManager.DISALLOW_CREATE_WINDOWS, false)
+                        applyRestriction(manager, UserManager.DISALLOW_MODIFY_ACCOUNTS, false)
+                        runCatching {
+                            manager.setStatusBarDisabled(adminComponent, false)
+                        }
                         runCatching {
                             manager.setLockTaskPackages(adminComponent, emptyArray())
                         }
@@ -181,6 +234,11 @@ class KistGuardPolicyEnforcer(private val context: Context) {
     fun startKioskLockIfOwner(activity: Activity) {
         val manager = dpm ?: return
         if (isDeviceOwner()) {
+            applyRestriction(manager, UserManager.DISALLOW_CREATE_WINDOWS, true)
+            applyRestriction(manager, UserManager.DISALLOW_MODIFY_ACCOUNTS, true)
+            runCatching {
+                manager.setStatusBarDisabled(adminComponent, true)
+            }
             runCatching {
                 manager.setLockTaskPackages(adminComponent, arrayOf(appContext.packageName))
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -195,6 +253,14 @@ class KistGuardPolicyEnforcer(private val context: Context) {
     }
 
     fun stopKioskLockIfPossible(activity: Activity) {
+        val manager = dpm
+        if (manager != null && isDeviceOwner()) {
+            applyRestriction(manager, UserManager.DISALLOW_CREATE_WINDOWS, false)
+            applyRestriction(manager, UserManager.DISALLOW_MODIFY_ACCOUNTS, false)
+            runCatching {
+                manager.setStatusBarDisabled(adminComponent, false)
+            }
+        }
         runCatching {
             activity.stopLockTask()
         }
@@ -215,15 +281,29 @@ class KistGuardPolicyEnforcer(private val context: Context) {
     }
 
     private fun clearAllOwnerRestrictions(manager: DevicePolicyManager) {
-        val restrictions = listOf(
+        val restrictions = mutableListOf(
             UserManager.DISALLOW_FACTORY_RESET,
             UserManager.DISALLOW_SAFE_BOOT,
             UserManager.DISALLOW_USB_FILE_TRANSFER,
             UserManager.DISALLOW_DEBUGGING_FEATURES,
-            UserManager.DISALLOW_APPS_CONTROL
+            UserManager.DISALLOW_APPS_CONTROL,
+            UserManager.DISALLOW_CONFIG_DATE_TIME,
+            UserManager.DISALLOW_ADD_USER,
+            UserManager.DISALLOW_REMOVE_USER,
+            UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA,
+            UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES,
+            UserManager.DISALLOW_CONFIG_CREDENTIALS,
+            UserManager.DISALLOW_CREATE_WINDOWS,
+            UserManager.DISALLOW_MODIFY_ACCOUNTS
         )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            restrictions.add(UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY)
+        }
         restrictions.forEach { key ->
             runCatching { manager.clearUserRestriction(adminComponent, key) }
+        }
+        runCatching {
+            manager.setStatusBarDisabled(adminComponent, false)
         }
         runCatching {
             manager.setUninstallBlocked(adminComponent, appContext.packageName, false)

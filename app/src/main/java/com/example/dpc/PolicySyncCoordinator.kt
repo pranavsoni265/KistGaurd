@@ -35,6 +35,12 @@ class PolicySyncCoordinator(
                 launchLockIfNeeded = true,
                 frpAccountIds = config.parsedFrpIds
             )
+            api.reportDeviceHeartbeat(
+                config = config,
+                status = enforcer.getSystemStatus(),
+                policyStatus = result.policy.policyStatus,
+                commandVersion = result.policy.commandVersion
+            )
             enforceOfflineDueDateIfNeeded(launchLockIfNeeded = true)
         }
         return result
@@ -107,6 +113,12 @@ class PolicySyncCoordinator(
                         previousStatus = previous?.policyStatus
                     )
                 }
+                api.reportDeviceHeartbeat(
+                    config = currentState.config,
+                    status = enforcer.getSystemStatus(),
+                    policyStatus = remote.policyStatus,
+                    commandVersion = remote.commandVersion
+                )
                 enforceOfflineDueDateIfNeeded(launchLockIfNeeded = launchLockIfNeeded)
             }
 

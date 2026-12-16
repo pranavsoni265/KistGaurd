@@ -15,6 +15,7 @@ import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.data.DevicePolicy
+import com.example.data.FinancedDeviceRecord
 import com.example.data.PolicyStatus
 import java.text.NumberFormat
 import java.util.Locale
@@ -170,6 +171,33 @@ class KistGuardNotificationHelper(private val context: Context) {
         }
     }
 
+    fun showTamperAlertNotification(device: FinancedDeviceRecord, reason: String) {
+        if (!hasNotificationPermission()) return
+        ensureChannel()
+
+        val manager = NotificationManagerCompat.from(appContext)
+        val openIntent = PendingIntent.getActivity(
+            appContext,
+            301,
+            Intent(appContext, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val title = "Hard-Reset / Tamper Alert · ${device.customerName}"
+        val body = "${device.deviceBrand} ${device.deviceModel} (${device.activationKey}): $reason"
+        val builder = NotificationCompat.Builder(appContext, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_ERROR)
+            .setContentIntent(openIntent)
+            .setAutoCancel(true)
+        notifySafely(manager, NOTIFY_TAMPER_BASE_ID + (device.id.hashCode() and 0xFF), builder.build())
+    }
+
     private fun notifySafely(
         manager: NotificationManagerCompat,
         id: Int,
@@ -218,5 +246,6 @@ class KistGuardNotificationHelper(private val context: Context) {
         private const val CHANNEL_ID = "kistguard_emi_alerts"
         private const val NOTIFY_REMINDER_ID = 7101
         private const val NOTIFY_UNLOCK_ID = 7102
+        private const val NOTIFY_TAMPER_BASE_ID = 7200
     }
 }

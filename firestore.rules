@@ -203,6 +203,31 @@ service cloud.firestore {
         && data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidDeviceHeartbeat(data, tokenId) {
+      return data.keys().hasAll([
+          'policyToken', 'isDeviceOwner', 'isDeviceAdmin',
+          'frpEnabled', 'frpAccountCount', 'deviceModel',
+          'androidVersion', 'policyStatus', 'commandVersion',
+          'lastSeenAtMillis'
+        ])
+        && data.keys().hasOnly([
+          'policyToken', 'isDeviceOwner', 'isDeviceAdmin',
+          'frpEnabled', 'frpAccountCount', 'deviceModel',
+          'androidVersion', 'policyStatus', 'commandVersion',
+          'lastSeenAtMillis'
+        ])
+        && data.policyToken is string && data.policyToken == tokenId
+        && data.isDeviceOwner is bool
+        && data.isDeviceAdmin is bool
+        && data.frpEnabled is bool
+        && data.frpAccountCount is int && data.frpAccountCount >= 0 && data.frpAccountCount <= 10
+        && data.deviceModel is string && data.deviceModel.size() <= 80
+        && data.androidVersion is string && data.androidVersion.size() <= 40
+        && isValidPolicyStatus(data.policyStatus)
+        && data.commandVersion is int && data.commandVersion >= 1
+        && data.lastSeenAtMillis is int && data.lastSeenAtMillis >= 0;
+    }
+
     // --- Collection: /retailers/{retailerId} ---
     match /retailers/{retailerId} {
       allow get: if isSignedIn() && isValidId(retailerId) && request.auth.uid == retailerId;
@@ -271,8 +296,7 @@ service cloud.firestore {
         );
       allow delete: if isVerifiedUser()
         && isValidId(deviceId)
-        && existing().ownerId == request.auth.uid
-        && existing().policyStatus == 'released';
+        && existing().ownerId == request.auth.uid;
 
       // Subcollection: /devices/{deviceId}/payments/{paymentId}
       match /payments/{paymentId} {
@@ -290,7 +314,11 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/devices/$(deviceId))
           && get(/databases/$(database)/documents/devices/$(deviceId)).data.ownerId == request.auth.uid
           && get(/databases/$(database)/documents/devices/$(deviceId)).data.policyStatus != 'released';
-        allow update, delete: if false;
+        allow update: if false;
+        allow delete: if isVerifiedUser()
+          && isValidId(deviceId)
+          && isValidId(paymentId)
+          && existing().ownerId == request.auth.uid;
       }
 
       // Subcollection: /devices/{deviceId}/commands/{commandId}
@@ -308,7 +336,11 @@ service cloud.firestore {
           && isValidDeviceCommand(incoming(), deviceId)
           && existsAfter(/databases/$(database)/documents/devices/$(deviceId))
           && getAfter(/databases/$(database)/documents/devices/$(deviceId)).data.ownerId == request.auth.uid;
-        allow update, delete: if false;
+        allow update: if false;
+        allow delete: if isVerifiedUser()
+          && isValidId(deviceId)
+          && isValidId(commandId)
+          && existing().ownerId == request.auth.uid;
       }
     }
 
@@ -343,8 +375,32 @@ service cloud.firestore {
         ]);
       allow delete: if isVerifiedUser()
         && isValidId(policyToken)
-        && existing().ownerId == request.auth.uid
-        && existing().policyStatus == 'released';
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // --- Collection: /deviceHeartbeats/{policyToken} ---
+    // Zero-PII check-in telemetry reported by the customer DPC client knowing the 32-char policyToken.
+    // Readable and deletable strictly by the owning retailer; listing is disabled.
+    match /deviceHeartbeats/{policyToken} {
+      allow get: if isSignedIn()
+        && isValidId(policyToken)
+        && policyToken.size() >= 24 && policyToken.size() <= 64
+        && exists(/databases/$(database)/documents/devicePolicies/$(policyToken))
+        && get(/databases/$(database)/documents/devicePolicies/$(policyToken)).data.ownerId == request.auth.uid;
+      allow list: if false;
+      allow create: if isValidId(policyToken)
+        && policyToken.size() >= 24 && policyToken.size() <= 64
+        && exists(/databases/$(database)/documents/devicePolicies/$(policyToken))
+        && isValidDeviceHeartbeat(incoming(), policyToken);
+      allow update: if isValidId(policyToken)
+        && policyToken.size() >= 24 && policyToken.size() <= 64
+        && exists(/databases/$(database)/documents/devicePolicies/$(policyToken))
+        && isValidDeviceHeartbeat(incoming(), policyToken)
+        && incoming().policyToken == existing().policyToken;
+      allow delete: if isVerifiedUser()
+        && isValidId(policyToken)
+        && exists(/databases/$(database)/documents/devicePolicies/$(policyToken))
+        && get(/databases/$(database)/documents/devicePolicies/$(policyToken)).data.ownerId == request.auth.uid;
     }
   }
 }

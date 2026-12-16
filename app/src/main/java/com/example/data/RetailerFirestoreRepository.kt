@@ -11,6 +11,9 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
@@ -209,6 +212,16 @@ class RetailerFirestoreRepository(
             if (!snapshot.exists()) {
                 return Result.success(null)
             }
+            val rawUrl = snapshot.getString("dpcApkUrl").orEmpty().trim()
+            val resolvedUrl = if (
+                rawUrl.isBlank() ||
+                rawUrl.contains("kistguard.app", ignoreCase = true) ||
+                rawUrl.contains("/releases/download/latest-dpc/kistguard-dpc.apk", ignoreCase = true)
+            ) {
+                RetailerProfile.DEFAULT_DPC_APK_URL
+            } else {
+                rawUrl
+            }
             Result.success(
                 RetailerProfile(
                     shopName = snapshot.getString("shopName").orEmpty().ifBlank { "Parth Telecom & Mobiles" },
@@ -216,7 +229,7 @@ class RetailerFirestoreRepository(
                     supportPhone = snapshot.getString("supportPhone").orEmpty().ifBlank { "+91 98765 43210" },
                     upiId = snapshot.getString("upiId").orEmpty(),
                     dpcPackageName = snapshot.getString("dpcPackageName").orEmpty().ifBlank { fallbackPkg },
-                    dpcApkUrl = snapshot.getString("dpcApkUrl").orEmpty().ifBlank { RetailerProfile.DEFAULT_DPC_APK_URL },
+                    dpcApkUrl = resolvedUrl,
                     dpcChecksumSha256 = snapshot.getString("dpcChecksumSha256").orEmpty().ifBlank { fallbackChecksum },
                     defaultLockMessage = snapshot.getString("defaultLockMessage").orEmpty()
                         .ifBlank { "Your monthly handset EMI installment is overdue. Please pay via UPI or contact your retailer to unlock this phone immediately." }
@@ -541,14 +554,23 @@ class RetailerFirestoreRepository(
         }
     }
 
-    suspend fun deleteReleasedDeviceAtomic(device: FinancedDeviceRecord): Result<Unit> {
+    suspend fun deleteDeviceAtomic(device: FinancedDeviceRecord): Result<Unit> {
         val docPath = "devices/${device.id}"
         return try {
             val firestore = requireDb()
             requireUserId()
+            val deviceRef = firestore.collection("devices").document(device.id)
+            val paymentDocs = runCatching { deviceRef.collection("payments").get().await().documents }.getOrDefault(emptyList())
+            val commandDocs = runCatching { deviceRef.collection("commands").get().await().documents }.getOrDefault(emptyList())
+
             val batch = firestore.batch()
-            batch.delete(firestore.collection("devices").document(device.id))
-            batch.delete(firestore.collection("devicePolicies").document(device.policyToken))
+            if (KistGuardValidators.isValidPolicyToken(device.policyToken)) {
+                batch.delete(firestore.collection("deviceHeartbeats").document(device.policyToken))
+                batch.delete(firestore.collection("devicePolicies").document(device.policyToken))
+            }
+            paymentDocs.forEach { batch.delete(it.reference) }
+            commandDocs.forEach { batch.delete(it.reference) }
+            batch.delete(deviceRef)
             batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -557,6 +579,10 @@ class RetailerFirestoreRepository(
             handleFirestoreError(e, OperationType.DELETE, docPath)
             Result.failure(e)
         }
+    }
+
+    suspend fun deleteReleasedDeviceAtomic(device: FinancedDeviceRecord): Result<Unit> {
+        return deleteDeviceAtomic(device)
     }
 
     private fun parseDeviceDocument(doc: DocumentSnapshot): FinancedDeviceRecord? {
@@ -662,6 +688,42 @@ class RetailerFirestoreRepository(
     private fun sanitizeLockMessage(msg: String): String {
         val trimmed = msg.trim()
         return if (trimmed.length >= 5) trimmed.take(280) else "EMI payment overdue."
+    }
+
+    suspend fun fetchHeartbeatsForTokens(tokens: List<String>): Map<String, DeviceHeartbeatRecord> {
+        val firestore = db ?: return emptyMap()
+        if (auth?.currentUser?.uid.isNullOrBlank()) return emptyMap()
+        val validTokens = tokens.map { it.trim() }
+            .filter { KistGuardValidators.isValidPolicyToken(it) }
+            .distinct()
+        if (validTokens.isEmpty()) return emptyMap()
+
+        return coroutineScope {
+            validTokens.map { token ->
+                async {
+                    runCatching {
+                        val snap = firestore.collection("deviceHeartbeats")
+                            .document(token)
+                            .get()
+                            .await()
+                        if (!snap.exists()) return@runCatching null
+                        val data = snap.data ?: return@runCatching null
+                        DeviceHeartbeatRecord(
+                            policyToken = token,
+                            isDeviceOwner = (data["isDeviceOwner"] as? Boolean) == true,
+                            isDeviceAdmin = (data["isDeviceAdmin"] as? Boolean) == true,
+                            frpEnabled = (data["frpEnabled"] as? Boolean) == true,
+                            frpAccountCount = (data["frpAccountCount"] as? Number)?.toInt() ?: 0,
+                            deviceModel = (data["deviceModel"] as? String).orEmpty(),
+                            androidVersion = (data["androidVersion"] as? String).orEmpty(),
+                            policyStatus = PolicyStatus.fromRaw(data["policyStatus"] as? String),
+                            commandVersion = (data["commandVersion"] as? Number)?.toInt() ?: 1,
+                            lastSeenAtMillis = (data["lastSeenAtMillis"] as? Number)?.toLong() ?: 0L
+                        )
+                    }.getOrNull()
+                }
+            }.awaitAll().filterNotNull().associateBy { it.policyToken }
+        }
     }
 
     private fun sanitizePackageName(pkg: String): String {

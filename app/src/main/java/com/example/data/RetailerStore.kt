@@ -28,7 +28,8 @@ data class CloudAccountState(
 data class StoredRetailerState(
     val profile: RetailerProfile = RetailerProfile(),
     val devices: List<FinancedDeviceRecord> = emptyList(),
-    val activeMode: String = "RETAILER"
+    val activeMode: String = "RETAILER",
+    val securityConfig: RetailerSecurityConfig = RetailerSecurityConfig()
 )
 
 class RetailerStore(
@@ -42,6 +43,7 @@ class RetailerStore(
         val RETAILER_PROFILE_JSON = stringPreferencesKey("retailer_profile_json")
         val FINANCED_DEVICES_JSON = stringPreferencesKey("financed_devices_json")
         val ACTIVE_APP_MODE = stringPreferencesKey("active_app_mode")
+        val RETAILER_SECURITY_JSON = stringPreferencesKey("retailer_security_json")
     }
 
     val stateFlow: Flow<StoredRetailerState> = dataStore.data.map { prefs ->
@@ -69,11 +71,19 @@ class RetailerStore(
         val devicesJson = prefs[Keys.FINANCED_DEVICES_JSON].orEmpty()
         val devices = parseDevices(devicesJson)
         val mode = prefs[Keys.ACTIVE_APP_MODE].orEmpty().ifBlank { "RETAILER" }
+        val securityJson = prefs[Keys.RETAILER_SECURITY_JSON].orEmpty()
+        val securityConfig = if (securityJson.isNotBlank()) {
+            runCatching { RetailerSecurityConfig.fromJson(JSONObject(securityJson)) }
+                .getOrDefault(RetailerSecurityConfig())
+        } else {
+            RetailerSecurityConfig()
+        }
 
         StoredRetailerState(
             profile = profile,
             devices = devices,
-            activeMode = mode
+            activeMode = mode,
+            securityConfig = securityConfig
         )
     }
 
@@ -96,6 +106,12 @@ class RetailerStore(
     suspend fun setActiveMode(mode: String) {
         dataStore.edit { prefs ->
             prefs[Keys.ACTIVE_APP_MODE] = mode
+        }
+    }
+
+    suspend fun saveSecurityConfig(config: RetailerSecurityConfig) {
+        dataStore.edit { prefs ->
+            prefs[Keys.RETAILER_SECURITY_JSON] = config.toJson().toString()
         }
     }
 

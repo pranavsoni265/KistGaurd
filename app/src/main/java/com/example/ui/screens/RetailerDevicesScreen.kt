@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MarkEmailRead
@@ -47,6 +48,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -89,15 +91,19 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.data.DeviceHeartbeatRecord
 import com.example.data.EnrollmentStatus
 import com.example.data.FinancedDeviceRecord
 import com.example.data.PaymentMethod
 import com.example.data.PolicyStatus
+import com.example.data.RetailerCommandType
 import com.example.data.RetailerGenerators
 import com.example.data.RetailerProfile
 import com.example.dpc.OfflineUnlockCodec
 import com.example.dpc.QrProvisioningUtils
+import com.example.ui.DeviceTamperAlert
 import com.example.ui.RetailerUiState
 import com.example.ui.theme.Amber600
 import com.example.ui.theme.Crimson600
@@ -156,6 +162,9 @@ fun RetailerDevicesScreen(
     onUpdateRestrictions: (String, Boolean, Boolean, Boolean, Boolean) -> Unit,
     onRecordPayment: (String, Double, PaymentMethod, String, String, Boolean) -> String?,
     onDeleteReleased: (String) -> Unit,
+    onDeleteDevice: (String) -> Unit = onDeleteReleased,
+    onRefreshTelemetry: () -> Unit = {},
+    onVerifyPin: (String) -> Boolean = { true },
     onCopyMessage: (String) -> Unit,
     onSyncCloudNow: () -> Unit,
     onGoogleSignIn: () -> Unit,
@@ -202,6 +211,21 @@ fun RetailerDevicesScreen(
                     onGoogleSignIn = onGoogleSignIn,
                     onOpenCloudSettings = onOpenCloudSettings
                 )
+            }
+
+            // Hard-Reset / Missing Key Alert Banner
+            if (uiState.tamperAlerts.isNotEmpty()) {
+                item {
+                    TamperAlertBanner(
+                        alerts = uiState.tamperAlerts,
+                        frpProtected = uiState.profile.frpAccountIds.isNotBlank(),
+                        onInspectDevice = { deviceId ->
+                            onSelectDevice(deviceId)
+                            activeDetailDeviceId = deviceId
+                        },
+                        onCheckNow = onRefreshTelemetry
+                    )
+                }
             }
 
             // Retailer Portfolio Overview Hero Card
@@ -284,6 +308,8 @@ fun RetailerDevicesScreen(
                 items(items = filteredDevices, key = { it.id }) { device ->
                     FinancedDeviceCard(
                         device = device,
+                        heartbeat = uiState.heartbeatsByToken[device.policyToken],
+                        tamperAlert = uiState.tamperAlerts.firstOrNull { it.device.id == device.id },
                         isSelected = device.id == uiState.selectedDevice?.id,
                         onOpenDetails = {
                             onSelectDevice(device.id)
@@ -337,13 +363,18 @@ fun RetailerDevicesScreen(
 
     val detailDevice = uiState.devices.firstOrNull { it.id == activeDetailDeviceId }
     if (detailDevice != null) {
+        val requirePin = uiState.securityConfig.hasPin && uiState.securityConfig.requirePinForSensitiveActions
         ModalBottomSheet(
             onDismissRequest = { activeDetailDeviceId = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ) {
             DeviceManagementSheet(
                 device = detailDevice,
+                heartbeat = uiState.heartbeatsByToken[detailDevice.policyToken],
+                tamperAlert = uiState.tamperAlerts.firstOrNull { it.device.id == detailDevice.id },
                 profile = uiState.profile,
+                requirePinForSensitiveActions = requirePin,
+                onVerifyPin = onVerifyPin,
                 onIssueCommand = { status, title, msg ->
                     onIssueCommand(detailDevice.id, status, title, msg)
                 },
@@ -358,9 +389,9 @@ fun RetailerDevicesScreen(
                     onSelectDevice(detailDevice.id)
                     onOpenSimulator(detailDevice.id)
                 },
-                onDeleteReleased = {
+                onDeleteDevice = {
                     activeDetailDeviceId = null
-                    onDeleteReleased(detailDevice.id)
+                    onDeleteDevice(detailDevice.id)
                 },
                 onCopyMessage = onCopyMessage
             )
@@ -687,8 +718,109 @@ private fun StatPill(label: String, value: String, color: Color, modifier: Modif
 }
 
 @Composable
+private fun TamperAlertBanner(
+    alerts: List<DeviceTamperAlert>,
+    frpProtected: Boolean,
+    onInspectDevice: (String) -> Unit,
+    onCheckNow: () -> Unit
+) {
+    Surface(
+        color = Crimson600.copy(alpha = 0.10f),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.5.dp, Crimson600.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+            .testTag("tamper_alert_banner")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Warning,
+                    contentDescription = "Tamper alert",
+                    tint = Crimson600,
+                    modifier = Modifier.size(22.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Handset Missing / Hard-Reset Alert (${alerts.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Crimson600,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (frpProtected) {
+                            "FRP Google Lock enabled — wiped phones lock to your shop Google ID."
+                        } else {
+                            "Enable Google FRP in Shop & QR so hard-reset phones stay locked."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                OutlinedButton(
+                    onClick = onCheckNow,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("tamper_check_now_button")
+                ) {
+                    Text("Check Now", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                }
+            }
+
+            alerts.take(3).forEach { alert ->
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, Crimson600.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${alert.device.customerName} · ${alert.device.activationKey}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = alert.reason,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Crimson600
+                            )
+                        }
+                        TextButton(
+                            onClick = { onInspectDevice(alert.device.id) },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text("Inspect")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun FinancedDeviceCard(
     device: FinancedDeviceRecord,
+    heartbeat: DeviceHeartbeatRecord?,
+    tamperAlert: DeviceTamperAlert?,
     isSelected: Boolean,
     onOpenDetails: () -> Unit,
     onQuickLockUnlock: () -> Unit,
@@ -696,12 +828,24 @@ private fun FinancedDeviceCard(
     onOpenLiveDemo: () -> Unit
 ) {
     val isPendingLink = device.enrollmentStatus == EnrollmentStatus.PENDING &&
-        device.policyStatus != PolicyStatus.RELEASED
+        device.policyStatus != PolicyStatus.RELEASED &&
+        heartbeat == null
+    val hasInitialUnlockBeenIssued = device.commands.any {
+        it.commandType == RetailerCommandType.UNLOCK_DEVICE
+    }
+    val isVerifyLockState = device.policyStatus == PolicyStatus.LOCKED &&
+        (device.enrollmentStatus == EnrollmentStatus.PENDING || !hasInitialUnlockBeenIssued)
+    val isActiveOn = device.policyStatus == PolicyStatus.ACTIVE &&
+        device.enrollmentStatus == EnrollmentStatus.ENROLLED
+
     val (statusColor, statusLabel) = when {
         device.policyStatus == PolicyStatus.RELEASED -> Teal600 to "NOC RELEASED"
+        isPendingLink && device.policyStatus == PolicyStatus.LOCKED -> Indigo600 to "PENDING · AUTO-LOCK"
+        isPendingLink -> Indigo600 to "PENDING LINK"
+        heartbeat != null && isVerifyLockState -> Amber600 to "VERIFY LOCK"
         device.policyStatus == PolicyStatus.LOCKED -> Crimson600 to "LOCKED"
         device.policyStatus == PolicyStatus.WARNING -> Amber600 to "REMINDER"
-        isPendingLink -> Indigo600 to "PENDING LINK"
+        isActiveOn -> Emerald600 to "ACTIVE ON"
         else -> Emerald600 to "ACTIVE"
     }
 
@@ -717,8 +861,12 @@ private fun FinancedDeviceCard(
         modifier = Modifier
             .fillMaxWidth()
             .border(
-                width = if (isSelected) 1.5.dp else 1.dp,
-                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                width = if (isSelected || tamperAlert != null) 1.5.dp else 1.dp,
+                color = when {
+                    tamperAlert != null -> Crimson600
+                    isSelected -> MaterialTheme.colorScheme.primary
+                    else -> MaterialTheme.colorScheme.outlineVariant
+                },
                 shape = RoundedCornerShape(20.dp)
             )
             .clickable(onClick = onOpenDetails)
@@ -769,13 +917,26 @@ private fun FinancedDeviceCard(
                     color = statusColor.copy(alpha = 0.14f),
                     shape = RoundedCornerShape(999.dp)
                 ) {
-                    Text(
-                        text = statusLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = statusColor,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (isActiveOn) {
+                            Icon(
+                                imageVector = Icons.Filled.Verified,
+                                contentDescription = "Active key on",
+                                tint = statusColor,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
+                        Text(
+                            text = statusLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = statusColor,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
 
@@ -797,26 +958,71 @@ private fun FinancedDeviceCard(
                 )
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Icon(
-                    imageVector = if (isPendingLink) Icons.Filled.QrCode2 else Icons.Filled.Verified,
-                    contentDescription = null,
-                    tint = if (isPendingLink) Indigo600 else statusColor,
-                    modifier = Modifier.size(14.dp)
-                )
-                Text(
-                    text = when {
-                        device.enrollmentStatus == EnrollmentStatus.RELEASED -> "NOC issued · Handset released"
-                        isPendingLink -> "Not linked to customer phone yet · Scan QR or enter Key in DPC"
-                        else -> "Linked to customer phone · DPC enrolled"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (isPendingLink) Indigo600 else MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            if (tamperAlert != null) {
+                Surface(
+                    color = Crimson600.copy(alpha = 0.10f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Warning,
+                            contentDescription = "Missing key warning",
+                            tint = Crimson600,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = tamperAlert.reason,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Crimson600
+                        )
+                    }
+                }
+            } else {
+                val isHeartbeatStale = heartbeat != null &&
+                    (System.currentTimeMillis() - heartbeat.lastSeenAtMillis) > 12L * 60L * 60L * 1000L
+                val telemetryWarning = heartbeat != null && (!heartbeat.frpEnabled || isHeartbeatStale)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isPendingLink) Icons.Filled.QrCode2 else Icons.Filled.Verified,
+                        contentDescription = null,
+                        tint = when {
+                            isPendingLink -> Indigo600
+                            telemetryWarning -> Amber600
+                            else -> statusColor
+                        },
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = when {
+                            device.enrollmentStatus == EnrollmentStatus.RELEASED -> "NOC issued · Handset released"
+                            heartbeat != null -> buildString {
+                                append(if (heartbeat.isDeviceOwner) "Device Owner" else "Device Admin")
+                                append(" · ")
+                                append(if (heartbeat.frpEnabled) "FRP Active" else "FRP Off")
+                                append(" · Seen ")
+                                append(formatLastSeenLabel(heartbeat.lastSeenAtMillis))
+                                if (isVerifyLockState) append(" · Tap Unlock & Activate")
+                            }
+                            isPendingLink -> "Waiting for QR install · Auto-locks phone until you Unlock & Activate"
+                            else -> "Key ACTIVE · Monitoring DPC check-in"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = when {
+                            isPendingLink -> Indigo600
+                            telemetryWarning -> Amber600
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -850,6 +1056,11 @@ private fun FinancedDeviceCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (device.policyStatus != PolicyStatus.RELEASED) {
+                    val quickButtonLabel = when {
+                        device.policyStatus == PolicyStatus.LOCKED && isVerifyLockState -> "Unlock & Activate"
+                        device.policyStatus == PolicyStatus.LOCKED -> "Unlock"
+                        else -> "Lock Now"
+                    }
                     Button(
                         onClick = onQuickLockUnlock,
                         colors = ButtonDefaults.buttonColors(
@@ -864,7 +1075,7 @@ private fun FinancedDeviceCard(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .height(42.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("quick_lock_button_${device.id}")
                     ) {
                         Icon(
@@ -878,8 +1089,9 @@ private fun FinancedDeviceCard(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (device.policyStatus == PolicyStatus.LOCKED) "Unlock" else "Lock Now",
-                            style = MaterialTheme.typography.labelMedium
+                            text = quickButtonLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1
                         )
                     }
                 }
@@ -889,7 +1101,7 @@ private fun FinancedDeviceCard(
                     shape = RoundedCornerShape(12.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     modifier = Modifier
-                        .height(42.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("qr_button_${device.id}")
                 ) {
                     Icon(Icons.Filled.QrCode2, contentDescription = "Provisioning QR", modifier = Modifier.size(18.dp))
@@ -902,7 +1114,7 @@ private fun FinancedDeviceCard(
                     shape = RoundedCornerShape(12.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     modifier = Modifier
-                        .height(42.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("sim_button_${device.id}")
                 ) {
                     Text("Demo", style = MaterialTheme.typography.labelMedium)
@@ -979,14 +1191,18 @@ private fun EmptyRetailerDevicesCard(
 @Composable
 private fun DeviceManagementSheet(
     device: FinancedDeviceRecord,
+    heartbeat: DeviceHeartbeatRecord?,
+    tamperAlert: DeviceTamperAlert?,
     profile: RetailerProfile,
+    requirePinForSensitiveActions: Boolean,
+    onVerifyPin: (String) -> Boolean,
     onIssueCommand: (PolicyStatus, String?, String?) -> Unit,
     onMarkEnrolled: () -> Unit,
     onUpdateRestrictions: (Boolean, Boolean, Boolean, Boolean) -> Unit,
     onOpenPaymentDialog: () -> Unit,
     onShowQr: () -> Unit,
     onOpenLiveDemo: () -> Unit,
-    onDeleteReleased: () -> Unit,
+    onDeleteDevice: () -> Unit,
     onCopyMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -996,7 +1212,16 @@ private fun DeviceManagementSheet(
     var disableUsb by remember(device.id, device.disableUsbTransfer) { mutableStateOf(device.disableUsbTransfer) }
     var disableUninstall by remember(device.id, device.disableUninstall) { mutableStateOf(device.disableUninstall) }
 
+    var showDeleteDialog by remember { mutableStateOf(false) }
+    var showNocPinDialog by remember { mutableStateOf(false) }
+    var pinInput by remember { mutableStateOf("") }
+    var pinError by remember { mutableStateOf<String?>(null) }
+
     val isReleased = device.policyStatus == PolicyStatus.RELEASED
+    val isActiveOn = device.policyStatus == PolicyStatus.ACTIVE &&
+        device.enrollmentStatus == EnrollmentStatus.ENROLLED
+    val isPendingVerification = device.enrollmentStatus == EnrollmentStatus.PENDING &&
+        device.policyStatus == PolicyStatus.LOCKED
 
     Column(
         modifier = Modifier
@@ -1021,8 +1246,84 @@ private fun DeviceManagementSheet(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            OutlinedButton(onClick = onOpenLiveDemo) {
+            OutlinedButton(
+                onClick = onOpenLiveDemo,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
                 Text("Open Live Demo")
+            }
+        }
+
+        if (tamperAlert != null) {
+            Surface(
+                color = Crimson600.copy(alpha = 0.12f),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, Crimson600.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Filled.Warning, contentDescription = "Tamper alert", tint = Crimson600)
+                    Column {
+                        Text(
+                            text = "Key Missing / Tamper Check",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Crimson600
+                        )
+                        Text(
+                            text = tamperAlert.reason,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+        } else if (isActiveOn) {
+            Surface(
+                color = Emerald600.copy(alpha = 0.12f),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, Emerald600.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Filled.Verified, contentDescription = "Key active on", tint = Emerald600)
+                    Text(
+                        text = "ACTIVE KEY ON · Handset unlocked, verified, and protected.",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Emerald600,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        } else if (isPendingVerification) {
+            Surface(
+                color = Indigo600.copy(alpha = 0.12f),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, Indigo600.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Filled.Lock, contentDescription = "Auto-lock armed", tint = Indigo600)
+                    Text(
+                        text = "Auto-Lock Armed · Customer phone auto-locks on DPC QR setup. Tap Unlock & Activate below to turn key ACTIVE.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Indigo600
+                    )
+                }
             }
         }
 
@@ -1045,7 +1346,7 @@ private fun DeviceManagementSheet(
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .weight(1f)
-                    .height(48.dp)
+                    .heightIn(min = 48.dp)
             ) {
                 Icon(Icons.Filled.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
@@ -1058,7 +1359,7 @@ private fun DeviceManagementSheet(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .height(48.dp)
+                        .heightIn(min = 48.dp)
                 ) {
                     Icon(Icons.Filled.Payments, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
@@ -1067,10 +1368,17 @@ private fun DeviceManagementSheet(
             }
         }
 
+        DeviceTelemetryStatusCard(
+            heartbeat = heartbeat,
+            profile = profile
+        )
+
         if (device.enrollmentStatus == EnrollmentStatus.PENDING) {
             OutlinedButton(
                 onClick = onMarkEnrolled,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
             ) {
                 Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
@@ -1102,11 +1410,11 @@ private fun DeviceManagementSheet(
                     colors = ButtonDefaults.buttonColors(containerColor = Crimson600),
                     modifier = Modifier
                         .weight(1f)
-                        .height(48.dp)
+                        .heightIn(min = 48.dp)
                 ) {
                     Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Lock")
+                    Text("Lock", maxLines = 1)
                 }
                 Button(
                     onClick = {
@@ -1115,11 +1423,11 @@ private fun DeviceManagementSheet(
                     colors = ButtonDefaults.buttonColors(containerColor = Amber600),
                     modifier = Modifier
                         .weight(1f)
-                        .height(48.dp)
+                        .heightIn(min = 48.dp)
                 ) {
                     Icon(Icons.Filled.NotificationsActive, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Remind")
+                    Text("Remind", maxLines = 1)
                 }
                 Button(
                     onClick = {
@@ -1128,11 +1436,11 @@ private fun DeviceManagementSheet(
                     colors = ButtonDefaults.buttonColors(containerColor = Emerald600),
                     modifier = Modifier
                         .weight(1f)
-                        .height(48.dp)
+                        .heightIn(min = 48.dp)
                 ) {
                     Icon(Icons.Filled.LockOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Unlock")
+                    Text(if (isPendingVerification) "Activate" else "Unlock", maxLines = 1)
                 }
             }
 
@@ -1158,7 +1466,7 @@ private fun DeviceManagementSheet(
 
             Text(text = "Offline Lock & Unlock PINs (Today)", style = MaterialTheme.typography.titleMedium)
             Text(
-                text = "Customer phone automatically offline-locks after ${device.nextDueDate}. Read the 8-digit Offline PIN below over phone call/SMS when customer has no internet.",
+                text = "Note: Remote Lock needs Wi-Fi or SIM Mobile Data on customer phone. With NO SIM & NO Wi-Fi, use the 8-digit Offline Lock PIN below or automatic Due-Date lock after ${device.nextDueDate}.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -1197,36 +1505,189 @@ private fun DeviceManagementSheet(
                 onClick = {
                     onUpdateRestrictions(disableReset, disableSafe, disableUsb, disableUninstall)
                 },
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
             ) {
                 Text("Push Restriction Policy")
             }
 
             Button(
                 onClick = {
-                    onIssueCommand(
-                        PolicyStatus.RELEASED,
-                        "NOC Released",
-                        "Full EMI paid! Device Owner restrictions released."
-                    )
+                    if (requirePinForSensitiveActions) {
+                        pinInput = ""
+                        pinError = null
+                        showNocPinDialog = true
+                    } else {
+                        onIssueCommand(
+                            PolicyStatus.RELEASED,
+                            "NOC Released",
+                            "Full EMI paid! Device Owner restrictions released."
+                        )
+                    }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = Teal600),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
+                    .heightIn(min = 48.dp)
             ) {
                 Icon(Icons.Filled.Verified, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("Issue NOC & Permanently Release Phone")
             }
-        } else {
-            OutlinedButton(
-                onClick = onDeleteReleased,
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = Crimson600),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Remove Completed NOC Record")
-            }
+        }
+
+        OutlinedButton(
+            onClick = {
+                pinInput = ""
+                pinError = null
+                showDeleteDialog = true
+            },
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = Crimson600),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("delete_customer_button")
+        ) {
+            Icon(Icons.Filled.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(if (isReleased) "Remove Completed NOC Record" else "Delete Customer")
+        }
+
+        if (showNocPinDialog) {
+            AlertDialog(
+                onDismissRequest = { showNocPinDialog = false },
+                title = { Text("Confirm Security PIN for NOC") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Enter your Retailer Security PIN to permanently release Device Owner protection for ${device.customerName}.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        OutlinedTextField(
+                            value = pinInput,
+                            onValueChange = {
+                                pinInput = it.filter(Char::isDigit).take(6)
+                                pinError = null
+                            },
+                            label = { Text("Retailer Security PIN") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            singleLine = true,
+                            isError = pinError != null,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        pinError?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            if (onVerifyPin(pinInput)) {
+                                showNocPinDialog = false
+                                onIssueCommand(
+                                    PolicyStatus.RELEASED,
+                                    "NOC Released",
+                                    "Full EMI paid! Device Owner restrictions released."
+                                )
+                            } else {
+                                pinError = "Incorrect Retailer Security PIN."
+                            }
+                        }
+                    ) {
+                        Text("Confirm NOC")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showNocPinDialog = false }) {
+                        Text("Cancel")
+                    }
+                }
+            )
+        }
+
+        if (showDeleteDialog) {
+            val isStillEnrolled = device.enrollmentStatus == EnrollmentStatus.ENROLLED && !isReleased
+            AlertDialog(
+                onDismissRequest = { showDeleteDialog = false },
+                title = { Text("Delete ${device.customerName}?") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = if (isStillEnrolled) {
+                                "Warning: This handset is still Enrolled (${device.activationKey}). Deleting this record removes cloud control, so the customer phone may stay locked unless you Release NOC first. Delete only if wiped, lost, or a test phone."
+                            } else {
+                                "This removes ${device.customerName} (${device.activationKey}) and its payment/command history from this app and Cloud Sync."
+                            },
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        if (requirePinForSensitiveActions) {
+                            OutlinedTextField(
+                                value = pinInput,
+                                onValueChange = {
+                                    pinInput = it.filter(Char::isDigit).take(6)
+                                    pinError = null
+                                },
+                                label = { Text("Retailer Security PIN") },
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                                singleLine = true,
+                                isError = pinError != null,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("delete_confirm_pin_input")
+                            )
+                        }
+                        pinError?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        }
+                        if (isStillEnrolled) {
+                            OutlinedButton(
+                                onClick = {
+                                    if (!requirePinForSensitiveActions || onVerifyPin(pinInput)) {
+                                        showDeleteDialog = false
+                                        onIssueCommand(
+                                            PolicyStatus.RELEASED,
+                                            "NOC Released",
+                                            "Full EMI paid! Device Owner restrictions released."
+                                        )
+                                    } else {
+                                        pinError = "Enter valid Retailer Security PIN first."
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                            ) {
+                                Text("Release NOC First")
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            if (!requirePinForSensitiveActions || onVerifyPin(pinInput)) {
+                                showDeleteDialog = false
+                                onDeleteDevice()
+                            } else {
+                                pinError = "Incorrect Retailer Security PIN."
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Crimson600),
+                        modifier = Modifier.testTag("confirm_delete_customer_button")
+                    ) {
+                        Text(if (isStillEnrolled) "Delete Anyway" else "Delete Customer")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showDeleteDialog = false }) {
+                        Text("Cancel")
+                    }
+                }
+            )
         }
 
         if (device.payments.isNotEmpty()) {
@@ -1379,6 +1840,36 @@ private fun ProvisioningQrDialog(
                                 .padding(10.dp)
                         )
                     }
+                }
+
+                val frpConfigured = profile.frpAccountIds.isNotBlank()
+                Surface(
+                    color = Indigo600.copy(alpha = 0.09f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Hardware Shield: Blocks Unknown APKs, USB/ADB Debugging, Safe Boot, Settings Reset, Date/Time Tamper, Multi-User, & Locked Status Bar.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Indigo600,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+                Surface(
+                    color = (if (frpConfigured) Emerald600 else Amber600).copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (frpConfigured) {
+                            "Hard-Reset Google FRP Lock: Active (Auto-locks phone to your Google account if wiped via Volume + Power)"
+                        } else {
+                            "Google FRP Lock OFF: Sign in with Google in Shop & QR first so wiped phones lock to your shop Google ID."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (frpConfigured) Emerald600 else Amber600,
+                        modifier = Modifier.padding(10.dp)
+                    )
                 }
 
                 if (isPlaceholderUrl) {
@@ -1917,4 +2408,107 @@ private fun RecordPaymentDialog(
             }
         }
     )
+}
+
+@Composable
+private fun DeviceTelemetryStatusCard(
+    heartbeat: DeviceHeartbeatRecord?,
+    profile: RetailerProfile
+) {
+    val isStale = heartbeat != null &&
+        (System.currentTimeMillis() - heartbeat.lastSeenAtMillis) > 24L * 60L * 60L * 1000L
+    val accent = when {
+        heartbeat == null -> Indigo600
+        !heartbeat.frpEnabled || isStale -> Amber600
+        else -> Emerald600
+    }
+
+    Surface(
+        color = accent.copy(alpha = 0.08f),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, accent.copy(alpha = 0.28f), RoundedCornerShape(16.dp))
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = "Live Handset Telemetry & Reset Protection",
+                style = MaterialTheme.typography.labelLarge,
+                color = accent
+            )
+            if (heartbeat != null) {
+                val exactSeen = SimpleDateFormat("dd MMM · hh:mm a", Locale.getDefault())
+                    .format(Date(heartbeat.lastSeenAtMillis))
+                Text(
+                    text = buildString {
+                        append(if (heartbeat.isDeviceOwner) "Device Owner Active" else "Device Admin Active")
+                        append(" · FRP ")
+                        append(
+                            if (heartbeat.frpEnabled) {
+                                "Locked (${heartbeat.frpAccountCount} Google ID)"
+                            } else {
+                                "Off"
+                            }
+                        )
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Handset: ${heartbeat.deviceModel.ifBlank { "Android" }} · Android ${heartbeat.androidVersion.ifBlank { "-" }}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "Last Check-In: $exactSeen (${formatLastSeenLabel(heartbeat.lastSeenAtMillis)})",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isStale) Amber600 else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (isStale) {
+                    Text(
+                        text = "Alert: No check-in for over 24 hours. Customer phone may be offline, switched off, or wiped via Recovery buttons.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Amber600
+                    )
+                }
+            } else {
+                Text(
+                    text = "No Customer DPC check-in received yet.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = if (profile.frpAccountIds.isNotBlank()) {
+                        "QR includes Enterprise Google FRP Lock (ready for Recovery reset protection)."
+                    } else {
+                        "Tip: Sign in with Google before generating QR so Enterprise FRP locks the handset after any button wipe."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Text(
+                text = "Note: Hardware Recovery (Volume + Power) runs outside Android OS and cannot be blocked by Play/standard DPC apps; Enterprise Google FRP keeps the phone locked to your Google account if wiped.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+internal fun formatLastSeenLabel(lastSeenAtMillis: Long, nowMillis: Long = System.currentTimeMillis()): String {
+    if (lastSeenAtMillis <= 0L) return "Unknown"
+    val diff = (nowMillis - lastSeenAtMillis).coerceAtLeast(0L)
+    val mins = diff / 60_000L
+    val hours = diff / 3_600_000L
+    val days = diff / 86_400_000L
+    return when {
+        mins < 1L -> "Just now"
+        mins < 60L -> "${mins}m ago"
+        hours < 24L -> "${hours}h ago"
+        else -> "${days}d ago"
+    }
 }

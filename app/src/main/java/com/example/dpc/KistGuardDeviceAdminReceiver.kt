@@ -78,6 +78,8 @@ class KistGuardDeviceAdminReceiver : DeviceAdminReceiver() {
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
                 val store = KistGuardStore(context)
+                val enforcer = KistGuardPolicyEnforcer(context)
+                var syncedStatus: com.example.data.PolicyStatus? = null
                 if (KistGuardValidators.isValidPolicyToken(token)) {
                     store.saveConfig(
                         DpcConnectionConfig(
@@ -94,14 +96,16 @@ class KistGuardDeviceAdminReceiver : DeviceAdminReceiver() {
                     )
                     PolicySyncJobService.schedulePeriodicSync(context)
                     OfflineLockCheckJobService.scheduleOfflineWatchdog(context)
-                    PolicySyncCoordinator(context).syncNow(launchLockIfNeeded = true)
+                    val res = PolicySyncCoordinator(context, store = store, enforcer = enforcer)
+                        .syncNow(launchLockIfNeeded = true)
+                    syncedStatus = (res as? com.example.data.PolicyFetchResult.Success)?.policy?.policyStatus
                 } else if (frpAccountIds.isNotBlank()) {
                     store.saveFrpAccountIds(frpAccountIds)
                 }
 
                 val parsedFrp = KistGuardValidators.parseFrpAccountIds(frpAccountIds)
                 if (parsedFrp.isNotEmpty()) {
-                    KistGuardPolicyEnforcer(context).applyFactoryResetProtection(parsedFrp)
+                    enforcer.applyFactoryResetProtection(parsedFrp)
                 }
 
                 if (dpm != null && dpm.isProfileOwnerApp(context.packageName)) {
@@ -111,10 +115,41 @@ class KistGuardDeviceAdminReceiver : DeviceAdminReceiver() {
                     runCatching { dpm.setOrganizationName(admin, "KistGuard EMI Protection") }
                 }
 
-                val launchIntent = Intent(context, MainActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                val isLocked = syncedStatus == com.example.data.PolicyStatus.LOCKED ||
+                    store.getCurrentState().cachedPolicy?.policyStatus == com.example.data.PolicyStatus.LOCKED
+                if (isLocked) {
+                    enforcer.launchLockScreen(isPreview = false)
+                } else {
+                    val launchIntent = Intent(context, MainActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    }
+                    context.startActivity(launchIntent)
                 }
-                context.startActivity(launchIntent)
+            } finally {
+                pendingResult.finish()
+            }
+        }
+    }
+
+    override fun onLockTaskModeEntering(context: Context, intent: Intent, pkg: String) {
+        super.onLockTaskModeEntering(context, intent, pkg)
+        val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
+        val admin = getComponentName(context)
+        if (dpm != null && dpm.isDeviceOwnerApp(context.packageName)) {
+            runCatching { dpm.addUserRestriction(admin, android.os.UserManager.DISALLOW_CREATE_WINDOWS) }
+            runCatching { dpm.setStatusBarDisabled(admin, true) }
+        }
+    }
+
+    override fun onLockTaskModeExiting(context: Context, intent: Intent) {
+        super.onLockTaskModeExiting(context, intent)
+        val pendingResult = goAsync()
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            try {
+                val state = KistGuardStore(context).getCurrentState()
+                if (state.cachedPolicy?.policyStatus == com.example.data.PolicyStatus.LOCKED) {
+                    KistGuardPolicyEnforcer(context).launchLockScreen(isPreview = false)
+                }
             } finally {
                 pendingResult.finish()
             }

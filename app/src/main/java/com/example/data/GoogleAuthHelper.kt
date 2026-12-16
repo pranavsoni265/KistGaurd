@@ -55,6 +55,15 @@ private fun resolveWebClientId(context: Context): String? {
     return runCatching { context.getString(resId) }.getOrNull()?.takeIf { it.isNotBlank() }
 }
 
+fun extractGoogleSubjectId(user: FirebaseUser?): String? {
+    if (user == null) return null
+    return user.providerData
+        .firstOrNull { it.providerId == GoogleAuthProvider.PROVIDER_ID }
+        ?.uid
+        ?.trim()
+        ?.takeIf { KistGuardValidators.parseFrpAccountIds(it).isNotEmpty() }
+}
+
 fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
     val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
         trySend(firebaseAuth.currentUser)

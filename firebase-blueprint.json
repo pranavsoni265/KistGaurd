@@ -415,6 +415,66 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "DeviceHeartbeat": {
+      "title": "DeviceHeartbeat",
+      "description": "Zero-PII DPC check-in telemetry reported by an enrolled customer handset for a valid policyToken.",
+      "type": "object",
+      "properties": {
+        "policyToken": {
+          "type": "string",
+          "description": "32-char policyToken linking to the devicePolicy document."
+        },
+        "isDeviceOwner": {
+          "type": "boolean",
+          "description": "Whether KistGuard DPC holds Device Owner privileges."
+        },
+        "isDeviceAdmin": {
+          "type": "boolean",
+          "description": "Whether KistGuard DPC holds Device Admin privileges."
+        },
+        "frpEnabled": {
+          "type": "boolean",
+          "description": "Whether Enterprise Factory Reset Protection is active."
+        },
+        "frpAccountCount": {
+          "type": "integer",
+          "description": "Number of configured Enterprise FRP Google User IDs."
+        },
+        "deviceModel": {
+          "type": "string",
+          "description": "Reported manufacturer and model label."
+        },
+        "androidVersion": {
+          "type": "string",
+          "description": "Reported Android OS version label."
+        },
+        "policyStatus": {
+          "type": "string",
+          "enum": ["active", "warning", "locked", "released"],
+          "description": "Current lock policy state observed on the handset."
+        },
+        "commandVersion": {
+          "type": "integer",
+          "description": "Latest policy revision observed on the handset."
+        },
+        "lastSeenAtMillis": {
+          "type": "integer",
+          "description": "Epoch milliseconds of the latest handset check-in."
+        }
+      },
+      "required": [
+        "policyToken",
+        "isDeviceOwner",
+        "isDeviceAdmin",
+        "frpEnabled",
+        "frpAccountCount",
+        "deviceModel",
+        "androidVersion",
+        "policyStatus",
+        "commandVersion",
+        "lastSeenAtMillis"
+      ]
     }
   },
   "firestore": {
@@ -447,6 +507,12 @@
         "$ref": "#/entities/DevicePolicy"
       },
       "description": "Zero-PII policy documents readable individually by knowledge of the 32-char policyToken and writable only by the owning retailer."
+    },
+    "/deviceHeartbeats/{policyToken}": {
+      "schema": {
+        "$ref": "#/entities/DeviceHeartbeat"
+      },
+      "description": "Zero-PII handset check-in telemetry writable by policyToken holders and readable only by the owning retailer."
     }
   }
 }

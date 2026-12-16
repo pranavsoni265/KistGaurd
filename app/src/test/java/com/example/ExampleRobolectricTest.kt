@@ -242,4 +242,162 @@ class ExampleRobolectricTest {
         assertEquals("secret123", wifiQrObj.getString("android.app.extra.PROVISIONING_WIFI_PASSWORD"))
         assertFalse(wifiQrObj.has("android.app.extra.PROVISIONING_USE_MOBILE_DATA"))
     }
+
+    @Test
+    fun `formats heartbeat last-seen intervals and embeds FRP Google ID in QR extras`() {
+        val now = 1_760_000_000_000L
+        assertEquals("Just now", com.example.ui.screens.formatLastSeenLabel(now - 20_000L, now))
+        assertEquals("12m ago", com.example.ui.screens.formatLastSeenLabel(now - 12 * 60_000L, now))
+        assertEquals("5h ago", com.example.ui.screens.formatLastSeenLabel(now - 5 * 3_600_000L, now))
+        assertEquals("3d ago", com.example.ui.screens.formatLastSeenLabel(now - 3 * 86_400_000L, now))
+
+        val heartbeat = com.example.data.DeviceHeartbeatRecord(
+            policyToken = "tok_123456789012345678901234",
+            isDeviceOwner = true,
+            isDeviceAdmin = true,
+            frpEnabled = true,
+            frpAccountCount = 1,
+            deviceModel = "Samsung SM-A556E",
+            androidVersion = "14",
+            policyStatus = PolicyStatus.ACTIVE,
+            commandVersion = 2,
+            lastSeenAtMillis = now
+        )
+        val uiState = com.example.ui.RetailerUiState(
+            heartbeatsByToken = mapOf(heartbeat.policyToken to heartbeat),
+            signedInGoogleFrpId = "103456789012345678901"
+        )
+        assertTrue(uiState.heartbeatsByToken[heartbeat.policyToken]?.frpEnabled == true)
+
+        val profileWithFrp = RetailerProfile(frpAccountIds = "103456789012345678901")
+        val device = FinancedDeviceRecord(
+            id = "dev_frp",
+            activationKey = "KG-4444-5555",
+            policyToken = heartbeat.policyToken,
+            customerName = "Kiran",
+            customerPhone = "9876543210",
+            deviceBrand = "Samsung",
+            deviceModel = "A55",
+            imei1 = "356938035643811",
+            totalPrice = 20000.0,
+            downPayment = 4000.0,
+            loanAmount = 16000.0,
+            tenureMonths = 8,
+            monthlyEmi = 2000.0,
+            paidInstallments = 0,
+            remainingAmount = 16000.0,
+            nextDueDate = "2027-01-15",
+            policyStatus = PolicyStatus.ACTIVE,
+            enrollmentStatus = EnrollmentStatus.ENROLLED,
+            lockTitle = "Locked",
+            lockMessage = "Pay EMI"
+        )
+        val qrJson = QrProvisioningUtils.buildAndroidEnterpriseProvisioningJson(profileWithFrp, device)
+        val parsed = KistGuardValidators.parseProvisioningInput(qrJson)
+        assertEquals("103456789012345678901", parsed?.frpAccountIds)
+    }
+
+    @Test
+    fun `SecurityPinHelper validates 4 to 6 digits and uses unique salted hashes`() {
+        assertTrue(com.example.data.SecurityPinHelper.isValidPin("1234"))
+        assertTrue(com.example.data.SecurityPinHelper.isValidPin("123456"))
+        assertFalse(com.example.data.SecurityPinHelper.isValidPin("123"))
+        assertFalse(com.example.data.SecurityPinHelper.isValidPin("1234567"))
+        assertFalse(com.example.data.SecurityPinHelper.isValidPin("12ab"))
+
+        val (salt1, hash1) = com.example.data.SecurityPinHelper.createPinCredentials("4829")
+        val (salt2, hash2) = com.example.data.SecurityPinHelper.createPinCredentials("4829")
+        assertFalse(salt1 == salt2)
+        assertFalse(hash1 == hash2)
+        assertTrue(com.example.data.SecurityPinHelper.verifyPin("4829", salt1, hash1))
+        assertFalse(com.example.data.SecurityPinHelper.verifyPin("9999", salt1, hash1))
+    }
+
+    @Test
+    fun `RetailerViewModel registerDevice auto-locks, unlock activates key, and deleteDevice removes any status`() {
+        kotlinx.coroutines.runBlocking {
+            suspend fun waitUntil(timeoutMs: Long = 5000L, predicate: () -> Boolean) {
+                val start = System.currentTimeMillis()
+                while (!predicate() && (System.currentTimeMillis() - start) < timeoutMs) {
+                    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                    kotlinx.coroutines.delay(25)
+                }
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            }
+
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val repo = com.example.data.RetailerFirestoreRepository(db = null, auth = null)
+            val enforcer = com.example.dpc.KistGuardPolicyEnforcer(context)
+            val sys = enforcer.getSystemStatus()
+            val store = com.example.data.RetailerStore(
+                context = context,
+                defaultPackageName = sys.packageName,
+                defaultChecksum = sys.apkSignatureSha256UrlSafe
+            )
+            val vm = com.example.ui.RetailerViewModel(
+                repository = repo,
+                store = store,
+                enforcer = enforcer,
+                notificationHelper = com.example.dpc.KistGuardNotificationHelper(context),
+                auth = null,
+                isFirebaseConfigured = false
+            )
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+            var createdId: String? = null
+            val err = vm.registerDevice(
+                customerName = "Mahesh Solanki",
+                customerPhone = "9876543210",
+                deviceBrand = "Vivo",
+                deviceModel = "V40",
+                imei1 = "356938035643899",
+                imei2 = "",
+                totalPrice = 30000.0,
+                downPayment = 6000.0,
+                tenureMonths = 8,
+                nextDueDate = "2027-02-15"
+            ) { id -> createdId = id }
+            assertNull(err)
+
+            waitUntil { vm.uiState.value.devices.any { it.id == createdId } }
+            val registered = vm.uiState.value.devices.firstOrNull { it.id == createdId }
+            assertNotNull(registered)
+            assertEquals(PolicyStatus.LOCKED, registered?.policyStatus)
+            assertEquals(EnrollmentStatus.PENDING, registered?.enrollmentStatus)
+
+            // Unlock from Retailer turns key ACTIVE + ENROLLED
+            vm.issuePolicyCommand(registered!!.id, PolicyStatus.ACTIVE)
+            waitUntil {
+                vm.uiState.value.devices.firstOrNull { it.id == registered.id }?.policyStatus == PolicyStatus.ACTIVE
+            }
+
+            val activated = vm.uiState.value.devices.firstOrNull { it.id == registered.id }
+            assertEquals(PolicyStatus.ACTIVE, activated?.policyStatus)
+            assertEquals(EnrollmentStatus.ENROLLED, activated?.enrollmentStatus)
+            assertEquals(1, vm.uiState.value.activeCount)
+
+            // Delete active customer works cleanly
+            vm.deleteDevice(registered.id)
+            waitUntil { vm.uiState.value.devices.none { it.id == registered.id } }
+            assertFalse(vm.uiState.value.devices.any { it.id == registered.id })
+
+            // Security PIN save / lock / unlock flow
+            val pinErr = vm.saveSecurityPin("2580", lockOnAppOpen = true, requirePinForActions = true)
+            assertNull(pinErr)
+            waitUntil { vm.uiState.value.securityConfig.hasPin }
+            assertTrue(vm.uiState.value.securityConfig.hasPin)
+            assertTrue(vm.uiState.value.isConsoleUnlocked)
+
+            vm.lockConsoleNow()
+            assertFalse(vm.uiState.value.isConsoleUnlocked)
+            assertFalse(vm.unlockConsoleWithPin("1111"))
+            assertFalse(vm.uiState.value.isConsoleUnlocked)
+            assertTrue(vm.unlockConsoleWithPin("2580"))
+            assertTrue(vm.uiState.value.isConsoleUnlocked)
+
+            vm.clearSecurityPin()
+            waitUntil { !vm.uiState.value.securityConfig.hasPin }
+            assertFalse(vm.uiState.value.securityConfig.hasPin)
+        }
+    }
 }

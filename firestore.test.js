@@ -215,3 +215,55 @@ test("Atomic device + devicePolicy batch create, lock update, payment, and DPC t
   });
   await assertSucceeds(lockBatch.commit());
 });
+
+test("Device heartbeat: DPC check-in succeeds for valid policyToken, owner can read, cross-user & unknown token fail", async () => {
+  const created = new Date(Date.now() - 10000);
+  const aliceDb = verifiedDb(ALICE_UID);
+  const bobDb = verifiedDb(BOB_UID);
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+  const batch = aliceDb.batch();
+  batch.set(aliceDb.collection("devices").doc(DEVICE_ID), makeDevicePayload(ALICE_UID, created));
+  batch.set(aliceDb.collection("devicePolicies").doc(POLICY_TOKEN), makePolicyPayload(ALICE_UID, created));
+  await assertSucceeds(batch.commit());
+
+  const heartbeatPayload = {
+    policyToken: POLICY_TOKEN,
+    isDeviceOwner: true,
+    isDeviceAdmin: true,
+    frpEnabled: true,
+    frpAccountCount: 1,
+    deviceModel: "Samsung Galaxy A55 5G",
+    androidVersion: "Android 14 (API 34)",
+    policyStatus: "active",
+    commandVersion: 1,
+    lastSeenAtMillis: Date.now(),
+  };
+
+  // Customer DPC client writes heartbeat using policyToken
+  await assertSucceeds(unauthDb.collection("deviceHeartbeats").doc(POLICY_TOKEN).set(heartbeatPayload));
+
+  // Unknown policyToken heartbeat write is denied
+  await assertFails(
+    unauthDb.collection("deviceHeartbeats").doc("tok_Unknown99999999999999999999").set({
+      ...heartbeatPayload,
+      policyToken: "tok_Unknown99999999999999999999",
+    })
+  );
+
+  // Owning retailer reads heartbeat; unauthenticated or other retailer is denied
+  await assertSucceeds(aliceDb.collection("deviceHeartbeats").doc(POLICY_TOKEN).get());
+  await assertFails(unauthDb.collection("deviceHeartbeats").doc(POLICY_TOKEN).get());
+  await assertFails(bobDb.collection("deviceHeartbeats").doc(POLICY_TOKEN).get());
+  await assertFails(aliceDb.collection("deviceHeartbeats").get());
+
+  // Cross-user delete fails; owning retailer can batch-delete even pending/locked device records
+  await assertFails(bobDb.collection("devices").doc(DEVICE_ID).delete());
+  await assertFails(bobDb.collection("devicePolicies").doc(POLICY_TOKEN).delete());
+  const delBatch = aliceDb.batch();
+  delBatch.delete(aliceDb.collection("deviceHeartbeats").doc(POLICY_TOKEN));
+  delBatch.delete(aliceDb.collection("devicePolicies").doc(POLICY_TOKEN));
+  delBatch.delete(aliceDb.collection("devices").doc(DEVICE_ID));
+  await assertSucceeds(delBatch.commit());
+});
+

@@ -314,6 +314,19 @@ data class FinancedDeviceRecord(
     }
 }
 
+data class DeviceHeartbeatRecord(
+    val policyToken: String,
+    val isDeviceOwner: Boolean,
+    val isDeviceAdmin: Boolean,
+    val frpEnabled: Boolean,
+    val frpAccountCount: Int,
+    val deviceModel: String,
+    val androidVersion: String,
+    val policyStatus: PolicyStatus,
+    val commandVersion: Int,
+    val lastSeenAtMillis: Long
+)
+
 object RetailerGenerators {
     private val random = SecureRandom()
     private const val KEY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"

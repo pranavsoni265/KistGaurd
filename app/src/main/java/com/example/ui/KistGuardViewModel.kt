@@ -3,6 +3,7 @@ package com.example.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.R
 import com.example.data.DevicePolicy
 import com.example.data.DpcConnectionConfig
 import com.example.data.KistGuardDefaults
@@ -11,14 +12,20 @@ import com.example.data.KistGuardValidators
 import com.example.data.PolicyFetchResult
 import com.example.data.PolicyStatus
 import com.example.data.SyncAuditEntry
+import com.example.data.ensureFirebaseInitialized
 import com.example.dpc.DpcSystemStatus
 import com.example.dpc.KistGuardPolicyEnforcer
 import com.example.dpc.PolicySyncCoordinator
 import com.example.dpc.PolicySyncJobService
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -51,6 +58,9 @@ class KistGuardViewModel(application: Application) : AndroidViewModel(applicatio
     )
     val uiState: StateFlow<KistGuardUiState> = _uiState.asStateFlow()
 
+    private var policyObserverJob: Job? = null
+    private var observedToken: String = ""
+
     init {
         viewModelScope.launch {
             store.stateFlow.collect { stored ->
@@ -66,6 +76,7 @@ class KistGuardViewModel(application: Application) : AndroidViewModel(applicatio
                         systemStatus = enforcer.getSystemStatus()
                     )
                 }
+                ensureRealtimePolicyObserver(stored.config.policyToken)
             }
         }
 
@@ -80,6 +91,52 @@ class KistGuardViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             }
         }
+    }
+
+    private fun ensureRealtimePolicyObserver(rawToken: String) {
+        val token = rawToken.trim()
+        if (!KistGuardValidators.isValidPolicyToken(token)) {
+            observedToken = ""
+            policyObserverJob?.cancel()
+            policyObserverJob = null
+            return
+        }
+        if (token == observedToken && policyObserverJob?.isActive == true) return
+        val app = getApplication<Application>()
+        if (!ensureFirebaseInitialized(app)) return
+        val db = runCatching {
+            FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
+        }.getOrNull() ?: return
+
+        observedToken = token
+        policyObserverJob?.cancel()
+        policyObserverJob = viewModelScope.launch {
+            db.collection("devicePolicies")
+                .document(token)
+                .snapshots()
+                .catch { error ->
+                    if (error is CancellationException) throw error
+                }
+                .collect { snapshot ->
+                    if (snapshot.exists()) {
+                        val current = _uiState.value
+                        val remoteVersion = (snapshot.get("commandVersion") as? Number)?.toInt() ?: 0
+                        val remoteStatus = PolicyStatus.fromRaw(snapshot.getString("policyStatus"))
+                        val localPolicy = current.policy
+                        if (localPolicy == null ||
+                            remoteVersion != localPolicy.commandVersion ||
+                            remoteStatus != localPolicy.policyStatus
+                        ) {
+                            coordinator.syncNow(launchLockIfNeeded = true)
+                        }
+                    }
+                }
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        policyObserverJob?.cancel()
     }
 
     fun refreshSystemStatus() {

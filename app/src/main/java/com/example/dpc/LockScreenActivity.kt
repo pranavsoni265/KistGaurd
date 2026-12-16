@@ -74,10 +74,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.data.DevicePolicy
 import com.example.data.KistGuardStore
+import com.example.data.KistGuardValidators
 import com.example.data.PolicyFetchResult
 import com.example.data.PolicyStatus
+import com.example.data.ensureFirebaseInitialized
 import com.example.ui.theme.Crimson400
 import com.example.ui.theme.Crimson600
 import com.example.ui.theme.Emerald400
@@ -87,6 +90,10 @@ import com.example.ui.theme.Navy800
 import com.example.ui.theme.Navy900
 import com.example.ui.theme.Navy950
 import com.example.ui.theme.Slate300
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.NumberFormat
@@ -185,11 +192,42 @@ private fun LockScreenContent(
         }
     }
 
-    // Automatic unlock check every 12 seconds while locked
+    // Real-time Firestore listener for instant unlock (<1s) when connected
+    LaunchedEffect(isPreviewMode) {
+        if (!isPreviewMode && ensureFirebaseInitialized(context)) {
+            val token = store.getCurrentState().config.policyToken.trim()
+            if (KistGuardValidators.isValidPolicyToken(token)) {
+                val db = runCatching {
+                    FirebaseFirestore.getInstance(context.getString(R.string.firestore_database_id))
+                }.getOrNull()
+                if (db != null) {
+                    db.collection("devicePolicies")
+                        .document(token)
+                        .snapshots()
+                        .catch { err ->
+                            if (err is CancellationException) throw err
+                        }
+                        .collect { snapshot ->
+                            val remoteStatus = PolicyStatus.fromRaw(snapshot.getString("policyStatus"))
+                            if (snapshot.exists() && remoteStatus != PolicyStatus.LOCKED) {
+                                val res = coordinator.syncNow(launchLockIfNeeded = false)
+                                if (res is PolicyFetchResult.Success &&
+                                    res.policy.policyStatus != PolicyStatus.LOCKED
+                                ) {
+                                    onUnlockedOrExit()
+                                }
+                            }
+                        }
+                }
+            }
+        }
+    }
+
+    // Automatic REST unlock fallback check every 3 seconds while locked
     LaunchedEffect(isPreviewMode) {
         if (!isPreviewMode) {
             while (true) {
-                delay(12_000L)
+                delay(3_000L)
                 val res = coordinator.syncNow(launchLockIfNeeded = false)
                 if (res is PolicyFetchResult.Success &&
                     res.policy.policyStatus != PolicyStatus.LOCKED

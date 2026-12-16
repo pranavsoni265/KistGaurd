@@ -1,9 +1,12 @@
 package com.example.data
 
+import com.example.dpc.DpcSystemStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -81,6 +84,55 @@ class FirestorePolicyApi(
                 )
             }
         }
+
+    suspend fun reportDeviceHeartbeat(
+        config: DpcConnectionConfig,
+        status: DpcSystemStatus,
+        policyStatus: PolicyStatus,
+        commandVersion: Int
+    ): Boolean = withContext(Dispatchers.IO) {
+        val projectId = config.projectId.trim()
+        val databaseId = config.databaseId.trim()
+        val policyToken = config.policyToken.trim()
+
+        if (!KistGuardValidators.isValidFirebaseId(projectId) ||
+            !KistGuardValidators.isValidFirebaseId(databaseId) ||
+            !KistGuardValidators.isValidPolicyToken(policyToken)
+        ) {
+            return@withContext false
+        }
+
+        val url = "https://firestore.googleapis.com/v1/projects/$projectId" +
+            "/databases/$databaseId/documents/deviceHeartbeats/$policyToken"
+
+        val nowMillis = System.currentTimeMillis()
+        val fieldsJson = JSONObject().apply {
+            put("policyToken", JSONObject().put("stringValue", policyToken))
+            put("isDeviceOwner", JSONObject().put("booleanValue", status.isDeviceOwner))
+            put("isDeviceAdmin", JSONObject().put("booleanValue", status.isDeviceAdmin))
+            put("frpEnabled", JSONObject().put("booleanValue", status.isFrpActive))
+            put("frpAccountCount", JSONObject().put("integerValue", status.frpAccountCount.coerceIn(0, 10).toString()))
+            put("deviceModel", JSONObject().put("stringValue", status.deviceModelLabel.take(80)))
+            put("androidVersion", JSONObject().put("stringValue", status.androidVersionLabel.take(40)))
+            put("policyStatus", JSONObject().put("stringValue", policyStatus.rawValue))
+            put("commandVersion", JSONObject().put("integerValue", commandVersion.coerceAtLeast(1).toString()))
+            put("lastSeenAtMillis", JSONObject().put("integerValue", nowMillis.toString()))
+        }
+        val payload = JSONObject().put("fields", fieldsJson).toString()
+        val body = payload.toRequestBody("application/json; charset=utf-8".toMediaType())
+
+        val request = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .patch(body)
+            .build()
+
+        runCatching {
+            client.newCall(request).execute().use { response ->
+                response.isSuccessful
+            }
+        }.getOrDefault(false)
+    }
 
     internal fun parseFirestoreDocument(rawJson: String): DevicePolicy? {
         return runCatching {

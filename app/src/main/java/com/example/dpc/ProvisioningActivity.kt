@@ -61,7 +61,7 @@ class ProvisioningActivity : Activity() {
                 if (extras == null) {
                     CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
                         runCatching {
-                            PolicySyncCoordinator(applicationContext).syncNow(launchLockIfNeeded = false)
+                            PolicySyncCoordinator(applicationContext).syncNow(launchLockIfNeeded = true)
                         }
                     }
                 }
@@ -112,7 +112,7 @@ class ProvisioningActivity : Activity() {
             )
             if (runInitialSync) {
                 runCatching {
-                    PolicySyncCoordinator(applicationContext).syncNow(launchLockIfNeeded = false)
+                    PolicySyncCoordinator(applicationContext).syncNow(launchLockIfNeeded = true)
                 }
             }
         }

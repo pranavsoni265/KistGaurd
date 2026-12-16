@@ -64,19 +64,25 @@ object OfflineUnlockCodec {
     ): Boolean {
         val digits = normalizePinDigits(enteredCode)
         if (digits.length != 8 || policyToken.isBlank()) return false
-        val today = generateOfflineUnlockCode(
-            policyToken = policyToken,
-            activationKey = activationKey,
-            commandVersion = commandVersion,
-            dateString = currentLocalDateString(nowMillis)
-        )
-        val yesterday = generateOfflineUnlockCode(
-            policyToken = policyToken,
-            activationKey = activationKey,
-            commandVersion = commandVersion,
-            dateString = previousLocalDateString(nowMillis)
-        )
-        return digits == today || digits == yesterday
+        val minVersion = commandVersion.coerceAtLeast(1)
+        val maxVersion = minVersion + 25
+        val todayStr = currentLocalDateString(nowMillis)
+        val yesterdayStr = previousLocalDateString(nowMillis)
+        return (minVersion..maxVersion).any { version ->
+            val today = generateOfflineUnlockCode(
+                policyToken = policyToken,
+                activationKey = activationKey,
+                commandVersion = version,
+                dateString = todayStr
+            )
+            val yesterday = generateOfflineUnlockCode(
+                policyToken = policyToken,
+                activationKey = activationKey,
+                commandVersion = version,
+                dateString = yesterdayStr
+            )
+            digits == today || digits == yesterday
+        }
     }
 
     fun verifyOfflineLockCode(
@@ -88,19 +94,25 @@ object OfflineUnlockCodec {
     ): Boolean {
         val digits = normalizePinDigits(enteredCode)
         if (digits.length != 8 || policyToken.isBlank()) return false
-        val today = generateOfflineLockCode(
-            policyToken = policyToken,
-            activationKey = activationKey,
-            commandVersion = commandVersion,
-            dateString = currentLocalDateString(nowMillis)
-        )
-        val yesterday = generateOfflineLockCode(
-            policyToken = policyToken,
-            activationKey = activationKey,
-            commandVersion = commandVersion,
-            dateString = previousLocalDateString(nowMillis)
-        )
-        return digits == today || digits == yesterday
+        val minVersion = commandVersion.coerceAtLeast(1)
+        val maxVersion = minVersion + 25
+        val todayStr = currentLocalDateString(nowMillis)
+        val yesterdayStr = previousLocalDateString(nowMillis)
+        return (minVersion..maxVersion).any { version ->
+            val today = generateOfflineLockCode(
+                policyToken = policyToken,
+                activationKey = activationKey,
+                commandVersion = version,
+                dateString = todayStr
+            )
+            val yesterday = generateOfflineLockCode(
+                policyToken = policyToken,
+                activationKey = activationKey,
+                commandVersion = version,
+                dateString = yesterdayStr
+            )
+            digits == today || digits == yesterday
+        }
     }
 
     fun normalizePinDigits(input: String): String = input.filter(Char::isDigit)

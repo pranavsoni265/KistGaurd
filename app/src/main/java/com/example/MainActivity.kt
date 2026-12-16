@@ -1,6 +1,9 @@
 package com.example
 
 import android.Manifest
+import android.app.Activity
+import android.app.KeyguardManager
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -12,18 +15,33 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PhonelinkLock
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Shield
@@ -34,13 +52,17 @@ import androidx.compose.material.icons.outlined.PhonelinkLock
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Storefront
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -49,6 +71,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,19 +81,27 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.PaymentMethod
+import com.example.data.PolicyStatus
 import com.example.data.RetailerFirestoreRepository
 import com.example.data.RetailerStore
 import com.example.data.attemptAutoSignIn
@@ -296,12 +327,47 @@ fun KistGuardApp(
         activeRetailerTab = RetailerTab.DEVICES
     }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(effectiveMode, dpcState.isEnrolled, dpcState.policy?.policyStatus) {
+        if (effectiveMode == AppMode.CUSTOMER_DPC &&
+            dpcState.isEnrolled &&
+            dpcState.policy?.policyStatus == PolicyStatus.LOCKED
+        ) {
+            enforcer.launchLockScreen(isPreview = false)
+        }
+    }
+    DisposableEffect(lifecycleOwner, effectiveMode, dpcState.isEnrolled, dpcState.policy?.policyStatus) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME &&
+                effectiveMode == AppMode.CUSTOMER_DPC &&
+                dpcState.isEnrolled &&
+                dpcState.policy?.policyStatus == PolicyStatus.LOCKED
+            ) {
+                enforcer.launchLockScreen(isPreview = false)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val isRetailerLocked = effectiveMode == AppMode.RETAILER &&
+        retailerState.securityConfig.hasPin &&
+        !retailerState.isConsoleUnlocked
+
+    val deviceCredentialLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            retailerViewModel.unlockConsoleWithDeviceCredential()
+        }
+    }
+
     val showMessage: (String) -> Unit = { msg ->
         scope.launch { snackbarHostState.showSnackbar(msg) }
     }
 
     val showBottomBar = when (effectiveMode) {
-        AppMode.RETAILER -> true
+        AppMode.RETAILER -> !isRetailerLocked
         AppMode.CUSTOMER_DPC -> dpcState.isEnrolled
     }
 
@@ -337,7 +403,21 @@ fun KistGuardApp(
                         )
                     },
                     actions = {
-                        if (!isDeviceOwner) {
+                        if (effectiveMode == AppMode.RETAILER &&
+                            retailerState.securityConfig.hasPin &&
+                            retailerState.isConsoleUnlocked
+                        ) {
+                            IconButton(
+                                onClick = retailerViewModel::lockConsoleNow,
+                                modifier = Modifier.testTag("topbar_lock_console_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Lock,
+                                    contentDescription = "Lock Retailer Console"
+                                )
+                            }
+                        }
+                        if (!isDeviceOwner && !isRetailerLocked) {
                             ModeTogglePill(
                                 activeMode = effectiveMode,
                                 onSelectMode = { mode -> retailerViewModel.switchMode(mode) }
@@ -440,7 +520,28 @@ fun KistGuardApp(
                     innerPadding
                 }
 
-                if (effectiveMode == AppMode.RETAILER) {
+                if (isRetailerLocked) {
+                    val keyguard = remember(context) {
+                        context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                    }
+                    val canUseDeviceLock = keyguard?.isDeviceSecure == true
+                    RetailerSecurityLockGate(
+                        shopName = retailerState.profile.shopName,
+                        contentPadding = screenPadding,
+                        canUseDeviceCredential = canUseDeviceLock,
+                        onVerifyPin = retailerViewModel::unlockConsoleWithPin,
+                        onLaunchDeviceCredential = {
+                            @Suppress("DEPRECATION")
+                            val intent = keyguard?.createConfirmDeviceCredentialIntent(
+                                "Unlock KistGuard Retailer",
+                                "Verify your phone screen lock or fingerprint"
+                            )
+                            if (intent != null) {
+                                deviceCredentialLauncher.launch(intent)
+                            }
+                        }
+                    )
+                } else if (effectiveMode == AppMode.RETAILER) {
                     when (activeRetailerTab) {
                         RetailerTab.DEVICES -> RetailerDevicesScreen(
                             uiState = retailerState,
@@ -461,6 +562,9 @@ fun KistGuardApp(
                             onUpdateRestrictions = retailerViewModel::updateRestrictions,
                             onRecordPayment = retailerViewModel::recordPayment,
                             onDeleteReleased = retailerViewModel::deleteReleasedDevice,
+                            onDeleteDevice = retailerViewModel::deleteDevice,
+                            onRefreshTelemetry = retailerViewModel::refreshTelemetryNow,
+                            onVerifyPin = retailerViewModel::verifySensitiveActionPin,
                             onCopyMessage = showMessage,
                             onSyncCloudNow = { retailerViewModel.syncFromCloud(quiet = false) },
                             onGoogleSignIn = triggerGoogleSignIn,
@@ -498,7 +602,11 @@ fun KistGuardApp(
                             onCopyMessage = showMessage,
                             onGoogleSignIn = triggerGoogleSignIn,
                             onSyncCloudNow = { retailerViewModel.syncFromCloud(quiet = false) },
-                            onSignOutCloud = { retailerViewModel.signOutCloud(credentialManager) }
+                            onSignOutCloud = { retailerViewModel.signOutCloud(credentialManager) },
+                            onSaveSecurityPin = retailerViewModel::saveSecurityPin,
+                            onUpdateSecurityToggles = retailerViewModel::updateSecurityToggles,
+                            onClearSecurityPin = retailerViewModel::clearSecurityPin,
+                            onLockConsoleNow = retailerViewModel::lockConsoleNow
                         )
                     }
                 } else {
@@ -583,6 +691,124 @@ private fun ModeTogglePill(
                 testTag = "mode_pill_dpc",
                 onClick = { onSelectMode(AppMode.CUSTOMER_DPC) }
             )
+        }
+    }
+}
+
+@Composable
+private fun RetailerSecurityLockGate(
+    shopName: String,
+    contentPadding: PaddingValues,
+    canUseDeviceCredential: Boolean,
+    onVerifyPin: (String) -> Boolean,
+    onLaunchDeviceCredential: () -> Unit
+) {
+    var pinInput by remember { mutableStateOf("") }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(contentPadding)
+            .padding(horizontal = 24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(24.dp),
+            modifier = Modifier
+                .widthIn(max = 420.dp)
+                .fillMaxWidth()
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(24.dp))
+                .testTag("retailer_pin_gate")
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Lock,
+                        contentDescription = "Retailer console locked",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+
+                Text(
+                    text = shopName.ifBlank { "KistGuard Retailer" },
+                    style = MaterialTheme.typography.titleLarge,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = "Enter your 4–6 digit Retailer Security PIN or unlock with your phone screen lock / fingerprint.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+
+                OutlinedTextField(
+                    value = pinInput,
+                    onValueChange = {
+                        pinInput = it.filter(Char::isDigit).take(6)
+                        errorMsg = null
+                    },
+                    label = { Text("Retailer Security PIN") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    singleLine = true,
+                    isError = errorMsg != null,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("retailer_gate_pin_input")
+                )
+
+                errorMsg?.let {
+                    Text(
+                        text = it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
+                Button(
+                    onClick = {
+                        if (!onVerifyPin(pinInput)) {
+                            errorMsg = "Incorrect Security PIN. Try again."
+                        }
+                    },
+                    enabled = pinInput.length >= 4,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("retailer_gate_unlock_button")
+                ) {
+                    Text("Unlock Retailer Console")
+                }
+
+                if (canUseDeviceCredential) {
+                    OutlinedButton(
+                        onClick = onLaunchDeviceCredential,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("retailer_gate_biometric_button")
+                    ) {
+                        Icon(Icons.Filled.Fingerprint, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Unlock with Phone Screen Lock")
+                    }
+                }
+            }
         }
     }
 }

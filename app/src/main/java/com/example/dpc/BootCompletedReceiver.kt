@@ -13,10 +13,16 @@ import kotlinx.coroutines.launch
 class BootCompletedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action ?: return
-        if (action != Intent.ACTION_BOOT_COMPLETED &&
-            action != Intent.ACTION_LOCKED_BOOT_COMPLETED &&
-            action != Intent.ACTION_MY_PACKAGE_REPLACED
-        ) {
+        val supportedActions = setOf(
+            Intent.ACTION_BOOT_COMPLETED,
+            Intent.ACTION_LOCKED_BOOT_COMPLETED,
+            Intent.ACTION_MY_PACKAGE_REPLACED,
+            Intent.ACTION_USER_PRESENT,
+            Intent.ACTION_TIME_CHANGED,
+            Intent.ACTION_DATE_CHANGED,
+            Intent.ACTION_TIMEZONE_CHANGED
+        )
+        if (action !in supportedActions) {
             return
         }
 
@@ -34,11 +40,14 @@ class BootCompletedReceiver : BroadcastReceiver() {
                     if (cached != null) {
                         enforcer.enforcePolicy(
                             policy = cached,
-                            launchLockIfNeeded = cached.policyStatus == PolicyStatus.LOCKED
+                            launchLockIfNeeded = cached.policyStatus == PolicyStatus.LOCKED,
+                            frpAccountIds = state.config.parsedFrpIds
                         )
                     }
                     coordinator.enforceOfflineDueDateIfNeeded(launchLockIfNeeded = true)
-                    coordinator.syncNow(launchLockIfNeeded = true)
+                    if (action != Intent.ACTION_USER_PRESENT) {
+                        coordinator.syncNow(launchLockIfNeeded = true)
+                    }
                 }
             } finally {
                 pendingResult.finish()
