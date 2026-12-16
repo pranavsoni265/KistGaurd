@@ -341,7 +341,10 @@ class RetailerViewModel(application: Application) : AndroidViewModel(application
                         }
                     }
                 } else {
-                    store.saveProfile(remoteProfile)
+                    val mergedProfile = remoteProfile.copy(
+                        frpAccountIds = _uiState.value.profile.frpAccountIds
+                    )
+                    store.saveProfile(mergedProfile)
                     activeSession = activeSession.copy(profileSyncedToCloud = true)
                     store.saveCloudSession(activeSession)
                 }

@@ -463,6 +463,7 @@ fun KistGuardApp(
                                 },
                                 onPreviewLockScreen = { dpcViewModel.launchLockScreen(preview = true) },
                                 onRefreshStatus = dpcViewModel::refreshSystemStatus,
+                                onApplyFrpSettings = dpcViewModel::applyFrpSettings,
                                 onCopyMessage = showMessage
                             )
 

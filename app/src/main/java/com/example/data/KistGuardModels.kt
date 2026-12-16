@@ -99,12 +99,16 @@ data class DpcConnectionConfig(
     val projectId: String = KistGuardDefaults.DEFAULT_FIREBASE_PROJECT_ID,
     val databaseId: String = KistGuardDefaults.DEFAULT_FIRESTORE_DATABASE_ID,
     val policyToken: String = "",
-    val enrolledAtMillis: Long = 0L
+    val enrolledAtMillis: Long = 0L,
+    val frpAccountIds: String = ""
 ) {
     val isConfigured: Boolean
         get() = KistGuardValidators.isValidPolicyToken(policyToken) &&
             KistGuardValidators.isValidFirebaseId(projectId) &&
             KistGuardValidators.isValidFirebaseId(databaseId)
+
+    val parsedFrpIds: List<String>
+        get() = KistGuardValidators.parseFrpAccountIds(frpAccountIds)
 }
 
 data class SyncAuditEntry(
@@ -135,16 +139,34 @@ sealed class PolicyFetchResult {
 data class ParsedProvisioningInput(
     val policyToken: String,
     val projectId: String? = null,
-    val databaseId: String? = null
+    val databaseId: String? = null,
+    val frpAccountIds: String? = null
 )
 
 object KistGuardValidators {
     private val policyTokenRegex = Regex("^[a-zA-Z0-9_\\-]{24,64}$")
     private val firebaseIdRegex = Regex("^[a-zA-Z0-9_\\-()]{1,128}$")
+    private val frpAccountIdRegex = Regex("^[0-9]{15,25}$")
 
     fun isValidPolicyToken(token: String): Boolean = policyTokenRegex.matches(token.trim())
 
     fun isValidFirebaseId(id: String): Boolean = firebaseIdRegex.matches(id.trim())
+
+    fun parseFrpAccountIds(raw: String): List<String> {
+        if (raw.isBlank()) return emptyList()
+        return raw.split(',', ';', '\n', ' ')
+            .map { it.trim() }
+            .filter { frpAccountIdRegex.matches(it) }
+            .distinct()
+    }
+
+    fun hasInvalidFrpEntries(raw: String): Boolean {
+        if (raw.isBlank()) return false
+        return raw.split(',', ';', '\n', ' ')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .any { !frpAccountIdRegex.matches(it) }
+    }
 
     fun parseProvisioningInput(raw: String): ParsedProvisioningInput? {
         val trimmed = raw.trim()
@@ -194,12 +216,17 @@ object KistGuardValidators {
                     .ifBlank { root.optString("databaseId") }
                     .trim()
                     .ifBlank { null }
+                val frpIds = extras.optString("frpAccountIds")
+                    .ifBlank { root.optString("frpAccountIds") }
+                    .trim()
+                    .ifBlank { null }
 
                 if (token.isNotBlank()) {
                     ParsedProvisioningInput(
                         policyToken = token,
                         projectId = projectId,
-                        databaseId = databaseId
+                        databaseId = databaseId,
+                        frpAccountIds = frpIds
                     )
                 } else {
                     null

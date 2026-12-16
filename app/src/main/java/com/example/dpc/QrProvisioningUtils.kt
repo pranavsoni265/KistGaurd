@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import com.example.data.FinancedDeviceRecord
 import com.example.data.KistGuardDefaults
+import com.example.data.KistGuardValidators
 import com.example.data.RetailerProfile
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
@@ -19,6 +20,7 @@ object QrProvisioningUtils {
         databaseId: String = KistGuardDefaults.DEFAULT_FIRESTORE_DATABASE_ID
     ): String {
         val adminComponent = "${profile.dpcPackageName}/com.example.dpc.KistGuardDeviceAdminReceiver"
+        val frpIds = KistGuardValidators.parseFrpAccountIds(profile.frpAccountIds)
         val extras = JSONObject().apply {
             put("policyToken", device.policyToken)
             put("activationKey", device.activationKey)
@@ -26,6 +28,9 @@ object QrProvisioningUtils {
             put("firestoreDatabaseId", databaseId)
             put("shopName", profile.shopName)
             put("supportPhone", profile.supportPhone)
+            if (frpIds.isNotEmpty()) {
+                put("frpAccountIds", frpIds.joinToString(","))
+            }
         }
         return JSONObject().apply {
             put("android.app.extra.PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME", adminComponent)

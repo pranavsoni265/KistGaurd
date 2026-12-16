@@ -73,6 +73,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.data.DevicePolicy
 import com.example.data.FinancedDeviceRecord
+import com.example.data.KistGuardValidators
 import com.example.data.PaymentMethod
 import com.example.data.PolicyStatus
 import com.example.data.RetailerProfile
@@ -583,6 +584,8 @@ fun RetailerShopSettingsScreen(
     var dpcChecksum by remember(profile.dpcChecksumSha256) { mutableStateOf(profile.dpcChecksumSha256) }
     var lockTitle by remember(profile.defaultLockTitle) { mutableStateOf(profile.defaultLockTitle) }
     var lockMessage by remember(profile.defaultLockMessage) { mutableStateOf(profile.defaultLockMessage) }
+    var frpAccountIds by remember(profile.frpAccountIds) { mutableStateOf(profile.frpAccountIds) }
+    var frpError by remember { mutableStateOf<String?>(null) }
 
     Box(
         modifier = Modifier
@@ -702,9 +705,38 @@ fun RetailerShopSettingsScreen(
                         maxLines = 4,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    OutlinedTextField(
+                        value = frpAccountIds,
+                        onValueChange = {
+                            frpAccountIds = it
+                            frpError = null
+                        },
+                        label = { Text("Enterprise FRP Google User IDs (Optional)") },
+                        placeholder = { Text("21-digit numeric ID, e.g. 103456789012345678901") },
+                        supportingText = {
+                            Text(
+                                text = frpError
+                                    ?: "Added to QR provisioning so only your numeric Google User ID (not @gmail.com) can unlock after a forced factory reset.",
+                                color = if (frpError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        },
+                        isError = frpError != null,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                        minLines = 1,
+                        maxLines = 3,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("retailer_frp_ids_input")
+                    )
 
                     Button(
                         onClick = {
+                            if (KistGuardValidators.hasInvalidFrpEntries(frpAccountIds)) {
+                                frpError = "Use numeric 15–25 digit Google User ID(s) separated by commas — email addresses are not supported by Android FRP."
+                                return@Button
+                            }
+                            val normalizedFrp = KistGuardValidators.parseFrpAccountIds(frpAccountIds)
+                                .joinToString(",")
                             onSaveProfile(
                                 RetailerProfile(
                                     shopName = shopName.trim(),
@@ -715,7 +747,8 @@ fun RetailerShopSettingsScreen(
                                     dpcApkUrl = dpcApkUrl.trim(),
                                     dpcChecksumSha256 = dpcChecksum.trim(),
                                     defaultLockTitle = lockTitle.trim(),
-                                    defaultLockMessage = lockMessage.trim()
+                                    defaultLockMessage = lockMessage.trim(),
+                                    frpAccountIds = normalizedFrp
                                 )
                             )
                         },

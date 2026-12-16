@@ -29,6 +29,7 @@ class KistGuardDeviceAdminReceiver : DeviceAdminReceiver() {
                     summary = "KistGuard Device Admin privileges activated on handset."
                 )
                 PolicySyncJobService.schedulePeriodicSync(context)
+                OfflineLockCheckJobService.scheduleOfflineWatchdog(context)
             } finally {
                 pendingResult.finish()
             }
@@ -71,6 +72,7 @@ class KistGuardDeviceAdminReceiver : DeviceAdminReceiver() {
         val databaseId = extras?.getString("firestoreDatabaseId")
             ?: extras?.getString("databaseId")
             ?: KistGuardDefaults.DEFAULT_FIRESTORE_DATABASE_ID
+        val frpAccountIds = extras?.getString("frpAccountIds")?.trim().orEmpty()
 
         val pendingResult = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
@@ -82,7 +84,8 @@ class KistGuardDeviceAdminReceiver : DeviceAdminReceiver() {
                             projectId = projectId.ifBlank { KistGuardDefaults.DEFAULT_FIREBASE_PROJECT_ID },
                             databaseId = databaseId.ifBlank { KistGuardDefaults.DEFAULT_FIRESTORE_DATABASE_ID },
                             policyToken = token.trim(),
-                            enrolledAtMillis = System.currentTimeMillis()
+                            enrolledAtMillis = System.currentTimeMillis(),
+                            frpAccountIds = frpAccountIds
                         )
                     )
                     store.appendAuditEntry(
@@ -90,7 +93,15 @@ class KistGuardDeviceAdminReceiver : DeviceAdminReceiver() {
                         summary = "Device provisioned via Android Enterprise QR extras bundle."
                     )
                     PolicySyncJobService.schedulePeriodicSync(context)
+                    OfflineLockCheckJobService.scheduleOfflineWatchdog(context)
                     PolicySyncCoordinator(context).syncNow(launchLockIfNeeded = true)
+                } else if (frpAccountIds.isNotBlank()) {
+                    store.saveFrpAccountIds(frpAccountIds)
+                }
+
+                val parsedFrp = KistGuardValidators.parseFrpAccountIds(frpAccountIds)
+                if (parsedFrp.isNotEmpty()) {
+                    KistGuardPolicyEnforcer(context).applyFactoryResetProtection(parsedFrp)
                 }
 
                 if (dpm != null && dpm.isProfileOwnerApp(context.packageName)) {

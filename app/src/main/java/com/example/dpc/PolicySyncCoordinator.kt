@@ -5,6 +5,7 @@ import com.example.data.DevicePolicy
 import com.example.data.DpcConnectionConfig
 import com.example.data.FirestorePolicyApi
 import com.example.data.KistGuardStore
+import com.example.data.KistGuardValidators
 import com.example.data.PolicyFetchResult
 import com.example.data.PolicyStatus
 import com.example.data.RetailerGenerators
@@ -29,7 +30,11 @@ class PolicySyncCoordinator(
             )
             PolicySyncJobService.schedulePeriodicSync(appContext)
             OfflineLockCheckJobService.scheduleOfflineWatchdog(appContext)
-            enforcer.enforcePolicy(result.policy, launchLockIfNeeded = true)
+            enforcer.enforcePolicy(
+                policy = result.policy,
+                launchLockIfNeeded = true,
+                frpAccountIds = config.parsedFrpIds
+            )
             enforceOfflineDueDateIfNeeded(launchLockIfNeeded = true)
         }
         return result
@@ -67,7 +72,11 @@ class PolicySyncCoordinator(
                         eventType = "POLICY_SYNC",
                         summary = "Synced cloud v${remote.commandVersion}; kept offline unlock active."
                     )
-                    enforcer.enforcePolicy(preserved, launchLockIfNeeded = false)
+                    enforcer.enforcePolicy(
+                        policy = preserved,
+                        launchLockIfNeeded = false,
+                        frpAccountIds = currentState.config.parsedFrpIds
+                    )
                     enforceOfflineDueDateIfNeeded(launchLockIfNeeded = launchLockIfNeeded)
                     return PolicyFetchResult.Success(preserved, result.rawJson)
                 }
@@ -85,7 +94,11 @@ class PolicySyncCoordinator(
                     eventType = eventType,
                     summary = summary
                 )
-                enforcer.enforcePolicy(remote, launchLockIfNeeded = launchLockIfNeeded)
+                enforcer.enforcePolicy(
+                    policy = remote,
+                    launchLockIfNeeded = launchLockIfNeeded,
+                    frpAccountIds = currentState.config.parsedFrpIds
+                )
                 val statusChanged = previous?.policyStatus != remote.policyStatus
                 val versionBumped = previous != null && previous.commandVersion != remote.commandVersion
                 if (statusChanged || versionBumped || remote.policyStatus == PolicyStatus.WARNING) {
@@ -128,7 +141,11 @@ class PolicySyncCoordinator(
             eventType = "OFFLINE_AUTO_LOCKED"
         ) ?: return false
 
-        enforcer.enforcePolicy(locked, launchLockIfNeeded = launchLockIfNeeded)
+        enforcer.enforcePolicy(
+            policy = locked,
+            launchLockIfNeeded = launchLockIfNeeded,
+            frpAccountIds = state.config.parsedFrpIds
+        )
         KistGuardNotificationHelper(appContext).showPolicyNotification(
             policy = locked,
             previousStatus = cached.policyStatus
@@ -170,7 +187,11 @@ class PolicySyncCoordinator(
             nextDueDateAfterUnlock = safeNextDue
         ) ?: return Result.failure(IllegalStateException("Unable to update offline unlock state."))
 
-        enforcer.enforcePolicy(unlocked, launchLockIfNeeded = false)
+        enforcer.enforcePolicy(
+            policy = unlocked,
+            launchLockIfNeeded = false,
+            frpAccountIds = state.config.parsedFrpIds
+        )
         KistGuardNotificationHelper(appContext).showPolicyNotification(
             policy = unlocked,
             previousStatus = cached.policyStatus
@@ -214,12 +235,46 @@ class PolicySyncCoordinator(
             consumedCodeDigits = digits
         ) ?: return Result.failure(IllegalStateException("Unable to apply offline lock."))
 
-        enforcer.enforcePolicy(locked, launchLockIfNeeded = true)
+        enforcer.enforcePolicy(
+            policy = locked,
+            launchLockIfNeeded = true,
+            frpAccountIds = state.config.parsedFrpIds
+        )
         KistGuardNotificationHelper(appContext).showPolicyNotification(
             policy = locked,
             previousStatus = cached.policyStatus
         )
         return Result.success(locked)
+    }
+
+    suspend fun updateAndApplyFrp(frpAccountIdsRaw: String): Result<Int> {
+        if (KistGuardValidators.hasInvalidFrpEntries(frpAccountIdsRaw)) {
+            return Result.failure(
+                IllegalArgumentException("Enter numeric 15–25 digit Google Account User IDs only (not @gmail.com email).")
+            )
+        }
+        val parsed = KistGuardValidators.parseFrpAccountIds(frpAccountIdsRaw)
+        val normalized = parsed.joinToString(",")
+        store.saveFrpAccountIds(normalized)
+
+        return if (enforcer.isDeviceOwner()) {
+            val res = enforcer.applyFactoryResetProtection(parsed)
+            if (res.isSuccess) {
+                store.appendAuditEntry(
+                    eventType = if (parsed.isEmpty()) "FRP_CLEARED" else "FRP_APPLIED",
+                    summary = if (parsed.isEmpty()) {
+                        "Enterprise Factory Reset Protection cleared."
+                    } else {
+                        "Enterprise FRP enabled for ${parsed.size} Google Account ID(s)."
+                    }
+                )
+                Result.success(parsed.size)
+            } else {
+                Result.failure(res.exceptionOrNull() ?: IllegalStateException("Failed to update FRP policy."))
+            }
+        } else {
+            Result.success(parsed.size)
+        }
     }
 
     private fun describePolicyTransition(

@@ -34,6 +34,7 @@ class KistGuardStore(context: Context) {
         val AUDIT_LOG_JSON = stringPreferencesKey("audit_log_json")
         val OFFLINE_UNLOCKED_VERSION = intPreferencesKey("offline_unlocked_version")
         val USED_OFFLINE_CODES_JSON = stringPreferencesKey("used_offline_codes_json")
+        val FRP_ACCOUNT_IDS = stringPreferencesKey("frp_account_ids")
     }
 
     val stateFlow: Flow<StoredDpcState> = dataStore.data.map { prefs ->
@@ -43,7 +44,8 @@ class KistGuardStore(context: Context) {
             databaseId = prefs[Keys.DATABASE_ID].orEmpty()
                 .ifBlank { KistGuardDefaults.DEFAULT_FIRESTORE_DATABASE_ID },
             policyToken = prefs[Keys.POLICY_TOKEN].orEmpty(),
-            enrolledAtMillis = prefs[Keys.ENROLLED_AT] ?: 0L
+            enrolledAtMillis = prefs[Keys.ENROLLED_AT] ?: 0L,
+            frpAccountIds = prefs[Keys.FRP_ACCOUNT_IDS].orEmpty()
         )
         val cachedPolicy = prefs[Keys.CACHED_POLICY_JSON]?.let { DevicePolicy.fromJsonString(it) }
         val auditEntries = parseAuditLog(prefs[Keys.AUDIT_LOG_JSON].orEmpty())
@@ -72,7 +74,16 @@ class KistGuardStore(context: Context) {
             } else {
                 System.currentTimeMillis()
             }
+            if (config.frpAccountIds.isNotBlank()) {
+                prefs[Keys.FRP_ACCOUNT_IDS] = config.frpAccountIds.trim()
+            }
             prefs[Keys.LAST_SYNC_ERROR] = ""
+        }
+    }
+
+    suspend fun saveFrpAccountIds(frpAccountIds: String) {
+        dataStore.edit { prefs ->
+            prefs[Keys.FRP_ACCOUNT_IDS] = frpAccountIds.trim()
         }
     }
 
@@ -256,6 +267,7 @@ class KistGuardStore(context: Context) {
             prefs[Keys.LAST_RAW_JSON] = ""
             prefs[Keys.OFFLINE_UNLOCKED_VERSION] = 0
             prefs[Keys.USED_OFFLINE_CODES_JSON] = ""
+            prefs[Keys.FRP_ACCOUNT_IDS] = ""
         }
     }
 

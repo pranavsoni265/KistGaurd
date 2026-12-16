@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -42,6 +43,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -76,6 +78,7 @@ fun DpcToolsScreen(
     onActivateDeviceAdmin: () -> Unit,
     onPreviewLockScreen: () -> Unit,
     onRefreshStatus: () -> Unit,
+    onApplyFrpSettings: (String, (String?) -> Unit) -> Unit,
     onCopyMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -161,11 +164,17 @@ fun DpcToolsScreen(
                                 modifier = Modifier.weight(1f)
                             )
                             StatusMiniChip(
-                                label = sys.androidVersionLabel,
-                                active = true,
+                                label = if (sys.isFrpActive) "FRP Guard: ON (${sys.frpAccountCount})" else "FRP Guard: OFF",
+                                active = sys.isFrpActive,
                                 modifier = Modifier.weight(1f)
                             )
                         }
+
+                        StatusMiniChip(
+                            label = sys.androidVersionLabel,
+                            active = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
@@ -271,6 +280,109 @@ fun DpcToolsScreen(
                                 }
                             }
                         )
+                    }
+                }
+            }
+
+            // Enterprise Factory Reset Protection (FRP) Card
+            if (sys != null) {
+                var frpDraft by remember(uiState.config.frpAccountIds) {
+                    mutableStateOf(uiState.config.frpAccountIds)
+                }
+                var frpError by remember { mutableStateOf<String?>(null) }
+
+                Card(
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(22.dp))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Security,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "Enterprise FRP (Factory Reset Lock)",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                        }
+                        Text(
+                            text = if (sys.isDeviceOwner) {
+                                "Set numeric Google Account User ID(s) allowed to unlock this device after a recovery wipe. Automatically cleared on NOC release."
+                            } else {
+                                "Requires Device Owner (QR provisioning). Save numeric Google User ID(s) below or include them in the QR setup."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedTextField(
+                            value = frpDraft,
+                            onValueChange = {
+                                frpDraft = it
+                                frpError = null
+                            },
+                            label = { Text("Google Account Numeric User IDs") },
+                            placeholder = { Text("103456789012345678901") },
+                            supportingText = {
+                                Text(
+                                    text = frpError ?: "15–25 digit Google ID (from Google People API people/me). Do not enter @gmail.com.",
+                                    color = if (frpError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            },
+                            isError = frpError != null,
+                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                            minLines = 1,
+                            maxLines = 3,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("dpc_tools_frp_input")
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    onApplyFrpSettings(frpDraft) { err ->
+                                        frpError = err
+                                    }
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("dpc_tools_apply_frp_button")
+                            ) {
+                                Text(if (sys.isDeviceOwner) "Apply FRP Policy" else "Save FRP IDs")
+                            }
+                            if (sys.isFrpActive || frpDraft.isNotBlank()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        frpDraft = ""
+                                        frpError = null
+                                        onApplyFrpSettings("") { err ->
+                                            frpError = err
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("dpc_tools_clear_frp_button")
+                                ) {
+                                    Text("Clear")
+                                }
+                            }
+                        }
                     }
                 }
             }

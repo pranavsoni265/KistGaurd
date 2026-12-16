@@ -45,7 +45,8 @@ data class RetailerProfile(
     val dpcApkUrl: String = DEFAULT_DPC_APK_URL,
     val dpcChecksumSha256: String = "",
     val defaultLockTitle: String = "EMI Payment Overdue — Device Locked",
-    val defaultLockMessage: String = "Your monthly handset EMI installment is overdue. Please pay via UPI or contact your retailer to unlock this phone immediately."
+    val defaultLockMessage: String = "Your monthly handset EMI installment is overdue. Please pay via UPI or contact your retailer to unlock this phone immediately.",
+    val frpAccountIds: String = ""
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("shopName", shopName)
@@ -57,6 +58,7 @@ data class RetailerProfile(
         put("dpcChecksumSha256", dpcChecksumSha256)
         put("defaultLockTitle", defaultLockTitle)
         put("defaultLockMessage", defaultLockMessage)
+        put("frpAccountIds", frpAccountIds)
     }
 
     companion object {
@@ -81,7 +83,8 @@ data class RetailerProfile(
                 defaultLockTitle = obj.optString("defaultLockTitle")
                     .ifBlank { "EMI Payment Overdue — Device Locked" },
                 defaultLockMessage = obj.optString("defaultLockMessage")
-                    .ifBlank { "Your monthly handset EMI installment is overdue. Please pay via UPI or contact your retailer to unlock this phone immediately." }
+                    .ifBlank { "Your monthly handset EMI installment is overdue. Please pay via UPI or contact your retailer to unlock this phone immediately." },
+                frpAccountIds = obj.optString("frpAccountIds").trim()
             )
         }
     }

@@ -79,4 +79,18 @@ class ExampleUnitTest {
         assertFalse(OfflineUnlockCodec.isDatePastDue(today, now))
         assertFalse(OfflineUnlockCodec.isDatePastDue("2099-12-31", now))
     }
+
+    @Test
+    fun `validates and parses Enterprise FRP numeric Google User IDs`() {
+        val raw = "103456789012345678901, 109876543210987654321\n103456789012345678901"
+        assertFalse(KistGuardValidators.hasInvalidFrpEntries(raw))
+        assertEquals(
+            listOf("103456789012345678901", "109876543210987654321"),
+            KistGuardValidators.parseFrpAccountIds(raw)
+        )
+
+        assertTrue(KistGuardValidators.hasInvalidFrpEntries("shop@gmail.com"))
+        assertTrue(KistGuardValidators.hasInvalidFrpEntries("12345"))
+        assertFalse(KistGuardValidators.hasInvalidFrpEntries(""))
+    }
 }

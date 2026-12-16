@@ -51,6 +51,7 @@ class ProvisioningActivity : Activity() {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
                 action == DevicePolicyManager.ACTION_ADMIN_POLICY_COMPLIANCE -> {
                 PolicySyncJobService.schedulePeriodicSync(applicationContext)
+                OfflineLockCheckJobService.scheduleOfflineWatchdog(applicationContext)
                 CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
                     runCatching {
                         PolicySyncCoordinator(applicationContext).syncNow(launchLockIfNeeded = false)
@@ -83,6 +84,7 @@ class ProvisioningActivity : Activity() {
         val databaseId = (extras.getString("firestoreDatabaseId")
             ?: extras.getString("databaseId")
             ?: KistGuardDefaults.DEFAULT_FIRESTORE_DATABASE_ID).trim()
+        val frpAccountIds = extras.getString("frpAccountIds")?.trim().orEmpty()
 
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             val store = KistGuardStore(applicationContext)
@@ -91,7 +93,8 @@ class ProvisioningActivity : Activity() {
                     projectId = projectId.ifBlank { KistGuardDefaults.DEFAULT_FIREBASE_PROJECT_ID },
                     databaseId = databaseId.ifBlank { KistGuardDefaults.DEFAULT_FIRESTORE_DATABASE_ID },
                     policyToken = token.trim(),
-                    enrolledAtMillis = System.currentTimeMillis()
+                    enrolledAtMillis = System.currentTimeMillis(),
+                    frpAccountIds = frpAccountIds
                 )
             )
             store.appendAuditEntry(

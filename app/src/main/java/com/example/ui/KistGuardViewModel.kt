@@ -118,7 +118,8 @@ class KistGuardViewModel(application: Application) : AndroidViewModel(applicatio
         val config = DpcConnectionConfig(
             projectId = resolvedProjectId,
             databaseId = resolvedDatabaseId,
-            policyToken = parsed.policyToken
+            policyToken = parsed.policyToken,
+            frpAccountIds = parsed.frpAccountIds.orEmpty()
         )
 
         viewModelScope.launch {
@@ -220,6 +221,29 @@ class KistGuardViewModel(application: Application) : AndroidViewModel(applicatio
                     },
                     systemStatus = enforcer.getSystemStatus()
                 )
+            }
+        }
+    }
+
+    fun applyFrpSettings(frpAccountIdsRaw: String, onError: (String?) -> Unit = {}) {
+        viewModelScope.launch {
+            val res = coordinator.updateAndApplyFrp(frpAccountIdsRaw)
+            res.onSuccess { count ->
+                val isOwner = enforcer.isDeviceOwner()
+                val msg = when {
+                    count == 0 -> "Enterprise FRP cleared."
+                    isOwner -> "Enterprise FRP enabled on this phone ($count Google ID)."
+                    else -> "FRP IDs saved (activates when Device Owner is enabled)."
+                }
+                _uiState.update {
+                    it.copy(
+                        feedbackBanner = msg,
+                        systemStatus = enforcer.getSystemStatus()
+                    )
+                }
+                onError(null)
+            }.onFailure { err ->
+                onError(err.localizedMessage ?: "Invalid FRP Google User ID.")
             }
         }
     }

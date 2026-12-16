@@ -2,11 +2,13 @@ package com.example.dpc
 
 import android.app.Activity
 import android.app.admin.DevicePolicyManager
+import android.app.admin.FactoryResetProtectionPolicy
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.UserManager
 import android.util.Base64
 import com.example.data.DevicePolicy
@@ -23,7 +25,9 @@ data class DpcSystemStatus(
     val adbSetDeviceOwnerCommand: String,
     val isBackgroundSyncScheduled: Boolean,
     val androidVersionLabel: String,
-    val deviceModelLabel: String
+    val deviceModelLabel: String,
+    val isFrpActive: Boolean = false,
+    val frpAccountCount: Int = 0
 )
 
 class KistGuardPolicyEnforcer(private val context: Context) {
@@ -43,6 +47,8 @@ class KistGuardPolicyEnforcer(private val context: Context) {
             .joinToString(" ")
             .replaceFirstChar { it.uppercase() }
 
+        val frpInfo = readFrpStatus(isOwner)
+
         return DpcSystemStatus(
             isDeviceOwner = isOwner,
             isDeviceAdmin = isAdmin,
@@ -52,7 +58,9 @@ class KistGuardPolicyEnforcer(private val context: Context) {
             adbSetDeviceOwnerCommand = "adb shell dpm set-device-owner $flattened",
             isBackgroundSyncScheduled = PolicySyncJobService.isScheduled(appContext),
             androidVersionLabel = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
-            deviceModelLabel = model.ifBlank { "Android Device" }
+            deviceModelLabel = model.ifBlank { "Android Device" },
+            isFrpActive = frpInfo.first,
+            frpAccountCount = frpInfo.second
         )
     }
 
@@ -71,7 +79,11 @@ class KistGuardPolicyEnforcer(private val context: Context) {
         }
     }
 
-    fun enforcePolicy(policy: DevicePolicy, launchLockIfNeeded: Boolean) {
+    fun enforcePolicy(
+        policy: DevicePolicy,
+        launchLockIfNeeded: Boolean,
+        frpAccountIds: List<String> = emptyList()
+    ) {
         val manager = dpm
         if (manager != null && isDeviceOwner()) {
             when (policy.policyStatus) {
@@ -119,6 +131,9 @@ class KistGuardPolicyEnforcer(private val context: Context) {
                             appContext.packageName,
                             policy.disableUninstall
                         )
+                    }
+                    if (frpAccountIds.isNotEmpty()) {
+                        applyFactoryResetProtection(frpAccountIds)
                     }
 
                     if (policy.policyStatus == PolicyStatus.LOCKED) {
@@ -216,6 +231,101 @@ class KistGuardPolicyEnforcer(private val context: Context) {
         runCatching {
             manager.setLockTaskPackages(adminComponent, emptyArray())
         }
+        clearFactoryResetProtection(manager)
+    }
+
+    fun applyFactoryResetProtection(accountIds: List<String>): Result<Boolean> {
+        val manager = dpm ?: return Result.failure(IllegalStateException("DevicePolicyManager unavailable."))
+        if (!isDeviceOwner()) {
+            return Result.failure(IllegalStateException("Device Owner required for Enterprise FRP."))
+        }
+        val cleanIds = accountIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        return runCatching {
+            if (cleanIds.isEmpty()) {
+                clearFactoryResetProtection(manager)
+                return@runCatching false
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val existing = runCatching {
+                    manager.getFactoryResetProtectionPolicy(adminComponent)
+                }.getOrNull()
+                if (existing != null &&
+                    existing.isFactoryResetProtectionEnabled &&
+                    existing.factoryResetProtectionAccounts == cleanIds
+                ) {
+                    return@runCatching true
+                }
+                val policy = FactoryResetProtectionPolicy.Builder()
+                    .setFactoryResetProtectionAccounts(cleanIds)
+                    .setFactoryResetProtectionEnabled(true)
+                    .build()
+                manager.setFactoryResetProtectionPolicy(adminComponent, policy)
+            } else {
+                val existingConfig = runCatching {
+                    manager.getApplicationRestrictions(adminComponent, PLAY_STORE_PACKAGE)
+                }.getOrDefault(Bundle())
+                val newConfig = Bundle(existingConfig).apply {
+                    putBoolean(KEY_DISABLE_FRP_ADMIN, false)
+                    putStringArray(KEY_FRP_ADMIN, cleanIds.toTypedArray())
+                }
+                manager.setApplicationRestrictions(adminComponent, PLAY_STORE_PACKAGE, newConfig)
+            }
+            sendFrpConfigChangedBroadcast()
+            true
+        }
+    }
+
+    fun clearFactoryResetProtection(manager: DevicePolicyManager? = dpm) {
+        val activeManager = manager ?: return
+        if (!isDeviceOwner()) return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val existing = runCatching {
+                    activeManager.getFactoryResetProtectionPolicy(adminComponent)
+                }.getOrNull() ?: return@runCatching
+                activeManager.setFactoryResetProtectionPolicy(adminComponent, null)
+            } else {
+                val existingConfig = runCatching {
+                    activeManager.getApplicationRestrictions(adminComponent, PLAY_STORE_PACKAGE)
+                }.getOrDefault(Bundle())
+                if (!existingConfig.containsKey(KEY_FRP_ADMIN)) return@runCatching
+                val newConfig = Bundle(existingConfig).apply {
+                    putBoolean(KEY_DISABLE_FRP_ADMIN, true)
+                    remove(KEY_FRP_ADMIN)
+                }
+                activeManager.setApplicationRestrictions(adminComponent, PLAY_STORE_PACKAGE, newConfig)
+            }
+            sendFrpConfigChangedBroadcast()
+        }
+    }
+
+    private fun readFrpStatus(isOwner: Boolean): Pair<Boolean, Int> {
+        if (!isOwner) return false to 0
+        val manager = dpm ?: return false to 0
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val frp = manager.getFactoryResetProtectionPolicy(adminComponent)
+                if (frp != null && frp.isFactoryResetProtectionEnabled) {
+                    true to frp.factoryResetProtectionAccounts.size
+                } else {
+                    false to 0
+                }
+            } else {
+                val bundle = manager.getApplicationRestrictions(adminComponent, PLAY_STORE_PACKAGE)
+                val disabled = bundle.getBoolean(KEY_DISABLE_FRP_ADMIN, false)
+                val accounts = bundle.getStringArray(KEY_FRP_ADMIN)?.toList().orEmpty()
+                (!disabled && accounts.isNotEmpty()) to accounts.size
+            }
+        }.getOrDefault(false to 0)
+    }
+
+    private fun sendFrpConfigChangedBroadcast() {
+        runCatching {
+            val intent = Intent(ACTION_FRP_CONFIG_CHANGED).apply {
+                setPackage(GMS_CORE_PACKAGE)
+            }
+            appContext.sendBroadcast(intent)
+        }
     }
 
     private fun applyRestriction(
@@ -269,6 +379,12 @@ class KistGuardPolicyEnforcer(private val context: Context) {
     }
 
     companion object {
+        private const val ACTION_FRP_CONFIG_CHANGED = "com.google.android.gms.auth.FRP_CONFIG_CHANGED"
+        private const val GMS_CORE_PACKAGE = "com.google.android.gms"
+        private const val PLAY_STORE_PACKAGE = "com.android.vending"
+        private const val KEY_FRP_ADMIN = "factoryResetProtectionAdmin"
+        private const val KEY_DISABLE_FRP_ADMIN = "disableFactoryResetProtectionAdmin"
+
         fun openUpiPayment(context: Context, policy: DevicePolicy): Boolean {
             if (policy.upiId.isBlank()) return false
             val amountStr = if (policy.overdueAmount > 0.0) {
